@@ -1,10 +1,1573 @@
-function App() {
-  return (
-    <main>
-      <h1>OpenPlaud</h1>
-      <p>Frontend scaffold ready.</p>
-    </main>
-  )
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
+import { api } from "./api/client";
+import type {
+  AsrEngine,
+  AudioDevice,
+  GoogleAuthStatus,
+  RecordingDetail,
+  RecordingSummary,
+  SettingsData,
+  SettingsUpdate,
+  TranscriptWord,
+  WsEvent,
+} from "./api/types";
+import { AudioPlayerBar } from "./components/AudioPlayerBar";
+import { CleanupButton } from "./components/CleanupButton";
+import { LibraryView } from "./components/LibraryView";
+import { SettingsModal } from "./components/SettingsModal";
+import { SpectrogramEditor } from "./components/SpectrogramEditor";
+import { StitchModal, type StitchPayload } from "./components/StitchModal";
+import { TranscriptView, type LiveSegment } from "./components/TranscriptView";
+import { providerLabel } from "./utils/format";
+
+type Theme = "light" | "dark";
+type MobileView = "library" | "note";
+type ViewMode = "raw" | "refined" | "diff";
+type ToastTone = "info" | "warn" | "error";
+
+interface ToastState {
+  id: number;
+  message: string;
+  tone: ToastTone;
 }
 
-export default App
+const THEME_STORAGE_KEY = "openplaud-theme";
+const PLAYBACK_RATES = [1, 1.25, 1.5] as const;
+const SEARCH_DEBOUNCE_MS = 220;
+const TOAST_DURATION_MS = 4000;
+const POLL_INTERVAL_MS = 1800;
+const MAX_POLL_ATTEMPTS = 120;
+
+function readInitialTheme(): Theme {
+  try {
+    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === "light" || stored === "dark") {
+      return stored;
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+  if (
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-color-scheme: dark)").matches
+  ) {
+    return "dark";
+  }
+  return "light";
+}
+
+function clampSplitMs(ms: number, durationMs: number): number {
+  if (durationMs <= 0) return 0;
+  const maxMs = Math.max(100, durationMs - 100);
+  return Math.round(Math.min(maxMs, Math.max(100, ms)));
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function App() {
+  const [theme, setTheme] = useState<Theme>(readInitialTheme);
+  const [mobileView, setMobileView] = useState<MobileView>("library");
+
+  // Settings & devices
+  const [settings, setSettings] = useState<SettingsData | null>(null);
+  const [devices, setDevices] = useState<AudioDevice[]>([]);
+  const [googleStatus, setGoogleStatus] = useState<GoogleAuthStatus | null>(null);
+  const [isRefreshingAuth, setIsRefreshingAuth] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  // Library & search
+  const [recordings, setRecordings] = useState<RecordingSummary[]>([]);
+  const [isLoadingList, setIsLoadingList] = useState(true);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+
+  // Selected recording
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedRecording, setSelectedRecording] = useState<RecordingDetail | null>(null);
+  const [isLoadingDetail, setIsLoadingDetail] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [viewMode, setViewMode] = useState<ViewMode>("raw");
+  const [isEditing, setIsEditing] = useState(false);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [isPolishing, setIsPolishing] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+
+  // Recording / import lifecycle
+  const [engine, setEngine] = useState<AsrEngine>("earlybird");
+  const [activeRecordingId, setActiveRecordingId] = useState<string | null>(null);
+  const [isRecorderBusy, setIsRecorderBusy] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [levelRms, setLevelRms] = useState(0);
+  const [liveSegments, setLiveSegments] = useState<LiveSegment[]>([]);
+
+  // Audio playback
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [currentTimeMs, setCurrentTimeMs] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+
+  // Bidirectional split mode
+  const [splitMode, setSplitMode] = useState(false);
+  const [splitMs, setSplitMs] = useState(0);
+  const [isSplitting, setIsSplitting] = useState(false);
+
+  // Stitch flow
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedForStitch, setSelectedForStitch] = useState<string[]>([]);
+  const [stitchModalOpen, setStitchModalOpen] = useState(false);
+  const [isStitching, setIsStitching] = useState(false);
+  const [stitchError, setStitchError] = useState<string | null>(null);
+
+  // Toast notifications
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const toastIdRef = useRef(1);
+
+  // Refs for async lifecycle & cleanup
+  const selectedIdRef = useRef<string | null>(null);
+  const activeRecordingIdRef = useRef<string | null>(null);
+  const debouncedQueryRef = useRef("");
+  const detailRequestSeqRef = useRef(0);
+  const listRequestSeqRef = useRef(0);
+  const wsCloseRef = useRef<(() => void) | null>(null);
+  const wsRecordingIdRef = useRef<string | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const pollRecordingIdRef = useRef<string | null>(null);
+  const pollAttemptsRef = useRef(0);
+  const previewTimerRef = useRef<number | null>(null);
+  const previewMetaHandlerRef = useRef<(() => void) | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
+  useEffect(() => {
+    activeRecordingIdRef.current = activeRecordingId;
+  }, [activeRecordingId]);
+
+  useEffect(() => {
+    debouncedQueryRef.current = debouncedQuery;
+  }, [debouncedQuery]);
+
+  // Theme application + persistence
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage access errors.
+    }
+  }, [theme]);
+
+  const showToast = useCallback((message: string, tone: ToastTone = "info") => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    const id = toastIdRef.current++;
+    setToast({ id, message, tone });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((prev) => (prev && prev.id === id ? null : prev));
+      toastTimerRef.current = null;
+    }, TOAST_DURATION_MS);
+  }, []);
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+
+  const cancelPreview = useCallback(() => {
+    if (previewTimerRef.current !== null) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    const el = audioRef.current;
+    if (el && previewMetaHandlerRef.current) {
+      el.removeEventListener("loadedmetadata", previewMetaHandlerRef.current);
+      previewMetaHandlerRef.current = null;
+    }
+  }, []);
+
+  const clearPoll = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    pollRecordingIdRef.current = null;
+    pollAttemptsRef.current = 0;
+  }, []);
+
+  const closeWs = useCallback(() => {
+    if (wsCloseRef.current) {
+      wsCloseRef.current();
+      wsCloseRef.current = null;
+    }
+    wsRecordingIdRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      closeWs();
+      clearPoll();
+      cancelPreview();
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, [closeWs, clearPoll, cancelPreview]);
+
+  // Close overflow menu on outside click or Escape
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        moreMenuRef.current &&
+        !moreMenuRef.current.contains(event.target as Node)
+      ) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [moreMenuOpen]);
+
+  // Debounce search query
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(searchQuery);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  const refreshList = useCallback(async (queryOverride?: string) => {
+    const seq = ++listRequestSeqRef.current;
+    const q = queryOverride !== undefined ? queryOverride : debouncedQueryRef.current;
+    try {
+      const list = await api.listRecordings(q);
+      if (!mountedRef.current || seq !== listRequestSeqRef.current) return;
+      setRecordings(list);
+    } catch (err) {
+      if (!mountedRef.current || seq !== listRequestSeqRef.current) return;
+      showToast(errorMessage(err, "Failed to load recordings."), "error");
+    } finally {
+      if (mountedRef.current && seq === listRequestSeqRef.current) {
+        setIsLoadingList(false);
+      }
+    }
+  }, [showToast]);
+
+  // Load initial settings & devices
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const [settingsResult, devicesResult] = await Promise.allSettled([
+        api.getSettings(),
+        api.listDevices(),
+      ]);
+      if (!active) return;
+
+      if (settingsResult.status === "fulfilled") {
+        setSettings(settingsResult.value);
+        setEngine(settingsResult.value.default_asr_engine);
+      } else {
+        showToast(
+          errorMessage(settingsResult.reason, "Failed to load settings."),
+          "error",
+        );
+      }
+
+      if (devicesResult.status === "fulfilled") {
+        setDevices(devicesResult.value);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [showToast]);
+
+  // Refresh library list whenever debounced search query changes (including mount)
+  useEffect(() => {
+    void refreshList(debouncedQuery);
+  }, [debouncedQuery, refreshList]);
+
+  const applySelectedDetail = useCallback(
+    (detail: RecordingDetail, opts?: { preserveViewMode?: boolean; resetPlayback?: boolean }) => {
+      setSelectedRecording(detail);
+      setTitleDraft(detail.title);
+      if (!opts?.preserveViewMode) {
+        setViewMode(detail.active_revision ? "refined" : "raw");
+      } else if (!detail.active_revision) {
+        setViewMode("raw");
+      }
+      if (opts?.resetPlayback) {
+        setCurrentTimeMs(0);
+        setIsPlaying(false);
+      }
+    },
+    [],
+  );
+
+  const fetchRecordingDetail = useCallback(
+    async (
+      id: string,
+      opts?: { preserveViewMode?: boolean; resetPlayback?: boolean; showSpinner?: boolean },
+    ): Promise<RecordingDetail | null> => {
+      const seq = ++detailRequestSeqRef.current;
+      if (opts?.showSpinner) {
+        setIsLoadingDetail(true);
+      }
+      try {
+        const detail = await api.getRecording(id);
+        if (!mountedRef.current || seq !== detailRequestSeqRef.current) return null;
+        if (selectedIdRef.current === id) {
+          applySelectedDetail(detail, opts);
+        }
+        return detail;
+      } catch (err) {
+        if (!mountedRef.current || seq !== detailRequestSeqRef.current) return null;
+        showToast(errorMessage(err, "Failed to load recording."), "error");
+        return null;
+      } finally {
+        if (mountedRef.current && seq === detailRequestSeqRef.current && opts?.showSpinner) {
+          setIsLoadingDetail(false);
+        }
+      }
+    },
+    [applySelectedDetail, showToast],
+  );
+
+  const handleTerminalRecordingEvent = useCallback(
+    async (recordingId: string, kind: "ready" | "error", errText?: string) => {
+      if (wsRecordingIdRef.current === recordingId) {
+        closeWs();
+      }
+      if (pollRecordingIdRef.current === recordingId) {
+        clearPoll();
+      }
+      if (activeRecordingIdRef.current === recordingId) {
+        setActiveRecordingId(null);
+        setElapsedMs(0);
+        setLevelRms(0);
+      }
+      if (selectedIdRef.current === recordingId) {
+        setLiveSegments([]);
+        await fetchRecordingDetail(recordingId, { preserveViewMode: false });
+      }
+      await refreshList();
+      if (kind === "error") {
+        showToast(errText || "Transcription failed.", "error");
+      }
+    },
+    [clearPoll, closeWs, fetchRecordingDetail, refreshList, showToast],
+  );
+
+  const startFallbackPoll = useCallback(
+    (recordingId: string) => {
+      if (pollRecordingIdRef.current === recordingId && pollTimerRef.current !== null) {
+        return;
+      }
+      clearPoll();
+      pollRecordingIdRef.current = recordingId;
+      pollAttemptsRef.current = 0;
+
+      const tick = async () => {
+        if (!mountedRef.current || pollRecordingIdRef.current !== recordingId) return;
+        pollAttemptsRef.current += 1;
+        if (pollAttemptsRef.current > MAX_POLL_ATTEMPTS) {
+          clearPoll();
+          return;
+        }
+        try {
+          const detail = await api.getRecording(recordingId);
+          if (!mountedRef.current || pollRecordingIdRef.current !== recordingId) return;
+          if (detail.status === "ready") {
+            await handleTerminalRecordingEvent(recordingId, "ready");
+            return;
+          }
+          if (detail.status === "error") {
+            await handleTerminalRecordingEvent(
+              recordingId,
+              "error",
+              detail.error_message ?? undefined,
+            );
+            return;
+          }
+          if (selectedIdRef.current === recordingId) {
+            setSelectedRecording(detail);
+          }
+        } catch {
+          // Keep polling quietly on transient errors.
+        }
+        if (mountedRef.current && pollRecordingIdRef.current === recordingId) {
+          pollTimerRef.current = window.setTimeout(() => {
+            void tick();
+          }, POLL_INTERVAL_MS);
+        }
+      };
+
+      pollTimerRef.current = window.setTimeout(() => {
+        void tick();
+      }, POLL_INTERVAL_MS);
+    },
+    [clearPoll, handleTerminalRecordingEvent],
+  );
+
+  const openRecordingWs = useCallback(
+    (recordingId: string) => {
+      closeWs();
+      wsRecordingIdRef.current = recordingId;
+
+      const cleanup = api.connectRecordingWs(
+        recordingId,
+        (ev: WsEvent) => {
+          if (!mountedRef.current) return;
+          switch (ev.type) {
+            case "level": {
+              if (activeRecordingIdRef.current === recordingId) {
+                setElapsedMs(ev.elapsed_ms);
+                setLevelRms(ev.rms);
+              }
+              break;
+            }
+            case "status": {
+              if (selectedIdRef.current === recordingId) {
+                setSelectedRecording((prev) =>
+                  prev && prev.id === recordingId
+                    ? { ...prev, status: ev.status }
+                    : prev,
+                );
+              }
+              if (ev.status === "transcribing") {
+                void refreshList();
+              }
+              break;
+            }
+            case "segment": {
+              if (selectedIdRef.current === recordingId) {
+                setLiveSegments((prev) => {
+                  const next = prev.filter((item) => item.index !== ev.index);
+                  next.push({
+                    index: ev.index,
+                    total: ev.total,
+                    text: ev.text,
+                    start_ms: ev.start_ms,
+                    end_ms: ev.end_ms,
+                  });
+                  return next;
+                });
+              }
+              break;
+            }
+            case "ready": {
+              void handleTerminalRecordingEvent(recordingId, "ready");
+              break;
+            }
+            case "error": {
+              void handleTerminalRecordingEvent(recordingId, "error", ev.error);
+              break;
+            }
+          }
+        },
+        () => {
+          if (!mountedRef.current) return;
+          if (wsRecordingIdRef.current === recordingId) {
+            wsCloseRef.current = null;
+            wsRecordingIdRef.current = null;
+          }
+          // Start fallback poll if the recording has not reached a terminal state.
+          startFallbackPoll(recordingId);
+        },
+      );
+
+      wsCloseRef.current = cleanup;
+    },
+    [closeWs, handleTerminalRecordingEvent, refreshList, startFallbackPoll],
+  );
+
+  // Select recording from library
+  const handleSelectRecording = useCallback(
+    (id: string) => {
+      cancelPreview();
+      setMoreMenuOpen(false);
+      setIsEditing(false);
+      setSplitMode(false);
+      setMobileView("note");
+      setLiveSegments([]);
+
+      if (id === selectedIdRef.current && selectedRecording?.id === id) {
+        return;
+      }
+
+      setSelectedId(id);
+      setCurrentTimeMs(0);
+      setIsPlaying(false);
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      }
+
+      void fetchRecordingDetail(id, {
+        preserveViewMode: false,
+        resetPlayback: true,
+        showSpinner: true,
+      }).then((detail) => {
+        if (!detail || !mountedRef.current) return;
+        if (detail.status === "transcribing" || detail.status === "recording") {
+          if (wsRecordingIdRef.current !== detail.id) {
+            openRecordingWs(detail.id);
+          }
+          if (detail.status === "transcribing") {
+            startFallbackPoll(detail.id);
+          }
+        }
+      });
+    },
+    [
+      cancelPreview,
+      fetchRecordingDetail,
+      openRecordingWs,
+      selectedRecording?.id,
+      startFallbackPoll,
+    ],
+  );
+
+  // Recording start / stop
+  const handleStartRecording = useCallback(async () => {
+    if (isRecorderBusy || activeRecordingId) return;
+    cancelPreview();
+    setIsRecorderBusy(true);
+    setMoreMenuOpen(false);
+    setIsEditing(false);
+    setSplitMode(false);
+    setLiveSegments([]);
+    setElapsedMs(0);
+    setLevelRms(0);
+
+    try {
+      const rec = await api.startRecording({ engine });
+      if (!mountedRef.current) return;
+      setActiveRecordingId(rec.id);
+      setSelectedId(rec.id);
+      applySelectedDetail(rec, { preserveViewMode: false, resetPlayback: true });
+      setMobileView("note");
+      openRecordingWs(rec.id);
+      void refreshList();
+    } catch (err) {
+      showToast(errorMessage(err, "Failed to start recording."), "error");
+    } finally {
+      if (mountedRef.current) {
+        setIsRecorderBusy(false);
+      }
+    }
+  }, [
+    activeRecordingId,
+    applySelectedDetail,
+    cancelPreview,
+    engine,
+    isRecorderBusy,
+    openRecordingWs,
+    refreshList,
+    showToast,
+  ]);
+
+  const handleStopRecording = useCallback(async () => {
+    const recId = activeRecordingIdRef.current;
+    if (!recId || isRecorderBusy) return;
+    setIsRecorderBusy(true);
+    try {
+      const updated = await api.stopRecording(recId);
+      if (!mountedRef.current) return;
+      setActiveRecordingId(null);
+      setLevelRms(0);
+      setElapsedMs(0);
+      if (selectedIdRef.current === recId) {
+        applySelectedDetail(updated, { preserveViewMode: false });
+      }
+      await refreshList();
+
+      if (updated.status === "ready") {
+        await handleTerminalRecordingEvent(recId, "ready");
+      } else if (updated.status === "error") {
+        await handleTerminalRecordingEvent(
+          recId,
+          "error",
+          updated.error_message ?? undefined,
+        );
+      } else {
+        // Keep WS open for live segment events and attach fallback polling.
+        if (wsRecordingIdRef.current !== recId) {
+          openRecordingWs(recId);
+        }
+        startFallbackPoll(recId);
+      }
+    } catch (err) {
+      showToast(errorMessage(err, "Failed to stop recording."), "error");
+    } finally {
+      if (mountedRef.current) {
+        setIsRecorderBusy(false);
+      }
+    }
+  }, [
+    applySelectedDetail,
+    handleTerminalRecordingEvent,
+    isRecorderBusy,
+    openRecordingWs,
+    refreshList,
+    startFallbackPoll,
+    showToast,
+  ]);
+
+  // File import
+  const handleImportFile = useCallback(
+    async (file: File) => {
+      if (isImporting) return;
+      cancelPreview();
+      setIsImporting(true);
+      setMoreMenuOpen(false);
+      setIsEditing(false);
+      setSplitMode(false);
+      setLiveSegments([]);
+
+      try {
+        const rec = await api.importRecording(file, { engine });
+        if (!mountedRef.current) return;
+        setSelectedId(rec.id);
+        applySelectedDetail(rec, { preserveViewMode: false, resetPlayback: true });
+        setMobileView("note");
+        await refreshList();
+
+        if (rec.status === "transcribing" || rec.status === "recording") {
+          openRecordingWs(rec.id);
+          if (rec.status === "transcribing") {
+            startFallbackPoll(rec.id);
+          }
+        } else if (rec.status === "error") {
+          showToast(rec.error_message || "Import transcription failed.", "error");
+        } else {
+          showToast("Recording imported.", "info");
+        }
+      } catch (err) {
+        showToast(errorMessage(err, "Failed to import audio file."), "error");
+      } finally {
+        if (mountedRef.current) {
+          setIsImporting(false);
+        }
+      }
+    },
+    [
+      applySelectedDetail,
+      cancelPreview,
+      engine,
+      isImporting,
+      openRecordingWs,
+      refreshList,
+      showToast,
+      startFallbackPoll,
+    ],
+  );
+
+  // Title inline editing
+  const handleSaveTitle = useCallback(async () => {
+    const rec = selectedRecording;
+    if (!rec) return;
+    const trimmed = titleDraft.trim();
+    if (!trimmed) {
+      setTitleDraft(rec.title);
+      return;
+    }
+    if (trimmed === rec.title) {
+      return;
+    }
+    try {
+      const updated = await api.updateRecording(rec.id, { title: trimmed });
+      if (!mountedRef.current) return;
+      if (selectedIdRef.current === rec.id) {
+        setSelectedRecording(updated);
+        setTitleDraft(updated.title);
+      }
+      void refreshList();
+    } catch (err) {
+      setTitleDraft(rec.title);
+      showToast(errorMessage(err, "Failed to rename recording."), "error");
+    }
+  }, [refreshList, selectedRecording, showToast, titleDraft]);
+
+  const handleTitleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      titleInputRef.current?.blur();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      if (selectedRecording) {
+        setTitleDraft(selectedRecording.title);
+      }
+      titleInputRef.current?.blur();
+    }
+  };
+
+  // Audio playback handlers
+  const handleTogglePlay = useCallback(() => {
+    cancelPreview();
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      void el.play().catch(() => {
+        setIsPlaying(false);
+      });
+    } else {
+      el.pause();
+    }
+  }, [cancelPreview]);
+
+  const handleSeekMs = useCallback(
+    (ms: number) => {
+      cancelPreview();
+      const duration = selectedRecording?.total_duration_ms ?? 0;
+      const clamped = Math.max(0, duration > 0 ? Math.min(ms, duration) : ms);
+      setCurrentTimeMs(clamped);
+      const el = audioRef.current;
+      if (el && el.readyState >= 1) {
+        el.currentTime = clamped / 1000;
+      }
+    },
+    [cancelPreview, selectedRecording?.total_duration_ms],
+  );
+
+  const handleCycleRate = useCallback(() => {
+    setPlaybackRate((prev) => {
+      const idx = PLAYBACK_RATES.indexOf(prev as (typeof PLAYBACK_RATES)[number]);
+      return PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length];
+    });
+  }, []);
+
+  const handleSeekAndPlay = useCallback(
+    (ms: number) => {
+      cancelPreview();
+      const el = audioRef.current;
+      if (!el) return;
+      const duration = selectedRecording?.total_duration_ms ?? 0;
+      const clamped = Math.max(0, duration > 0 ? Math.min(ms, duration) : ms);
+      setCurrentTimeMs(clamped);
+
+      const startAt = () => {
+        el.currentTime = clamped / 1000;
+        el.playbackRate = playbackRate;
+        void el.play().catch(() => {
+          setIsPlaying(false);
+        });
+      };
+
+      if (el.readyState < 1) {
+        const onLoaded = () => {
+          el.removeEventListener("loadedmetadata", onLoaded);
+          if (previewMetaHandlerRef.current === onLoaded) {
+            previewMetaHandlerRef.current = null;
+          }
+          startAt();
+        };
+        previewMetaHandlerRef.current = onLoaded;
+        el.addEventListener("loadedmetadata", onLoaded, { once: true });
+        el.load();
+      } else {
+        startAt();
+      }
+    },
+    [cancelPreview, playbackRate, selectedRecording?.total_duration_ms],
+  );
+
+  const handlePreviewRange = useCallback(
+    (startMs: number, endMs: number) => {
+      cancelPreview();
+      const el = audioRef.current;
+      if (!el) return;
+      const duration = selectedRecording?.total_duration_ms ?? 0;
+      const safeStart = Math.max(0, duration > 0 ? Math.min(startMs, duration) : startMs);
+      const safeEnd = Math.max(
+        safeStart,
+        duration > 0 ? Math.min(endMs, duration) : endMs,
+      );
+      if (safeEnd <= safeStart) return;
+
+      const runPreview = () => {
+        el.currentTime = safeStart / 1000;
+        el.playbackRate = playbackRate;
+        setCurrentTimeMs(safeStart);
+        const spanMs = Math.max(50, (safeEnd - safeStart) / playbackRate);
+
+        const scheduleStop = () => {
+          if (previewTimerRef.current !== null) {
+            window.clearTimeout(previewTimerRef.current);
+          }
+          previewTimerRef.current = window.setTimeout(() => {
+            previewTimerRef.current = null;
+            el.pause();
+            setCurrentTimeMs(safeEnd);
+          }, spanMs);
+        };
+
+        const playPromise = el.play();
+        if (playPromise && typeof playPromise.then === "function") {
+          playPromise
+            .then(() => {
+              if (mountedRef.current && !el.paused) {
+                scheduleStop();
+              }
+            })
+            .catch(() => {
+              setIsPlaying(false);
+            });
+        } else {
+          scheduleStop();
+        }
+      };
+
+      if (el.readyState < 1) {
+        const onLoaded = () => {
+          el.removeEventListener("loadedmetadata", onLoaded);
+          if (previewMetaHandlerRef.current === onLoaded) {
+            previewMetaHandlerRef.current = null;
+          }
+          runPreview();
+        };
+        previewMetaHandlerRef.current = onLoaded;
+        el.addEventListener("loadedmetadata", onLoaded, { once: true });
+        el.load();
+      } else {
+        runPreview();
+      }
+    },
+    [cancelPreview, playbackRate, selectedRecording?.total_duration_ms],
+  );
+
+  // Split mode handlers
+  const handleToggleSplitMode = useCallback(() => {
+    cancelPreview();
+    if (!selectedRecording) return;
+    setSplitMode((prev) => {
+      if (prev) {
+        return false;
+      }
+      setIsEditing(false);
+      setSplitMs(
+        clampSplitMs(
+          Math.round(selectedRecording.total_duration_ms / 2),
+          selectedRecording.total_duration_ms,
+        ),
+      );
+      return true;
+    });
+  }, [cancelPreview, selectedRecording]);
+
+  const handleExecuteSplit = useCallback(
+    async (opts: {
+      split_ms: number;
+      smart_snap: boolean;
+      keep_original: boolean;
+    }) => {
+      const rec = selectedRecording;
+      if (!rec || isSplitting) return;
+      cancelPreview();
+      setIsSplitting(true);
+      try {
+        const result = await api.splitRecording(rec.id, opts);
+        if (!mountedRef.current) return;
+        setSplitMode(false);
+        setSelectedId(result.part1.id);
+        applySelectedDetail(result.part1, {
+          preserveViewMode: false,
+          resetPlayback: true,
+        });
+        setMobileView("note");
+        await refreshList();
+        if (result.boundary_repolish_suggested) {
+          showToast(
+            "Split complete. Cut fell mid-utterance; consider re-polishing the new parts.",
+            "warn",
+          );
+        } else {
+          showToast("Split into 2 recordings.", "info");
+        }
+      } catch (err) {
+        showToast(errorMessage(err, "Failed to split recording."), "error");
+      } finally {
+        if (mountedRef.current) {
+          setIsSplitting(false);
+        }
+      }
+    },
+    [applySelectedDetail, cancelPreview, isSplitting, refreshList, selectedRecording, showToast],
+  );
+
+  // Manual Edit
+  const handleSaveManualEdit = useCallback(
+    async (segmentEdits: Record<string, string>) => {
+      const rec = selectedRecording;
+      if (!rec || isSavingEdit) return;
+      setIsSavingEdit(true);
+      try {
+        const updated = await api.manualEdit(rec.id, segmentEdits);
+        if (!mountedRef.current) return;
+        if (selectedIdRef.current === rec.id) {
+          setSelectedRecording(updated);
+          setViewMode("refined");
+          setIsEditing(false);
+        }
+        await refreshList();
+        showToast("Manual edits saved.", "info");
+      } catch (err) {
+        showToast(errorMessage(err, "Failed to save edits."), "error");
+      } finally {
+        if (mountedRef.current) {
+          setIsSavingEdit(false);
+        }
+      }
+    },
+    [isSavingEdit, refreshList, selectedRecording, showToast],
+  );
+
+  // Polish (stub)
+  const handlePolish = useCallback(async () => {
+    const rec = selectedRecording;
+    if (!rec || isPolishing || rec.status !== "ready") return;
+    setIsPolishing(true);
+    try {
+      const updated = await api.refine(rec.id, "stub");
+      if (!mountedRef.current) return;
+      if (selectedIdRef.current === rec.id) {
+        setSelectedRecording(updated);
+        setViewMode("refined");
+      }
+      await refreshList();
+      showToast("Polished transcript ready (stub preview).", "info");
+    } catch (err) {
+      showToast(errorMessage(err, "Failed to polish transcript."), "error");
+    } finally {
+      if (mountedRef.current) {
+        setIsPolishing(false);
+      }
+    }
+  }, [isPolishing, refreshList, selectedRecording, showToast]);
+
+  // Revert to raw (keeps revision history intact)
+  const handleRevertToRaw = useCallback(async () => {
+    const rec = selectedRecording;
+    if (!rec || !rec.active_revision_id) return;
+    setMoreMenuOpen(false);
+    try {
+      const updated = await api.updateRecording(rec.id, { active_revision_id: null });
+      if (!mountedRef.current) return;
+      if (selectedIdRef.current === rec.id) {
+        setSelectedRecording(updated);
+        setViewMode("raw");
+      }
+      await refreshList();
+      showToast("Reverted to raw transcript.", "info");
+    } catch (err) {
+      showToast(errorMessage(err, "Failed to revert transcript."), "error");
+    }
+  }, [refreshList, selectedRecording, showToast]);
+
+  // Re-transcribe
+  const handleRetranscribe = useCallback(
+    async (targetEngine: AsrEngine) => {
+      const rec = selectedRecording;
+      if (!rec) return;
+      setMoreMenuOpen(false);
+      cancelPreview();
+      setIsEditing(false);
+      setSplitMode(false);
+      setLiveSegments([]);
+      try {
+        const updated = await api.retranscribeRecording(rec.id, targetEngine);
+        if (!mountedRef.current) return;
+        applySelectedDetail(updated, { preserveViewMode: false });
+        await refreshList();
+        showToast(
+          `Re-transcribing with ${targetEngine === "earlybird" ? "Local" : "Google"}...`,
+          "info",
+        );
+        if (updated.status === "transcribing" || updated.status === "recording") {
+          openRecordingWs(updated.id);
+          if (updated.status === "transcribing") {
+            startFallbackPoll(updated.id);
+          }
+        } else if (updated.status === "error") {
+          showToast(updated.error_message || "Re-transcription failed.", "error");
+        }
+      } catch (err) {
+        showToast(errorMessage(err, "Failed to start re-transcription."), "error");
+      }
+    },
+    [
+      applySelectedDetail,
+      cancelPreview,
+      openRecordingWs,
+      refreshList,
+      selectedRecording,
+      showToast,
+      startFallbackPoll,
+    ],
+  );
+
+  // Delete recording
+  const handleDeleteRecording = useCallback(async () => {
+    const rec = selectedRecording;
+    if (!rec) return;
+    setMoreMenuOpen(false);
+    const confirmed = window.confirm(
+      `Delete "${rec.title || "Untitled Recording"}"? This cannot be undone.`,
+    );
+    if (!confirmed) return;
+
+    cancelPreview();
+    if (wsRecordingIdRef.current === rec.id) {
+      closeWs();
+    }
+    if (pollRecordingIdRef.current === rec.id) {
+      clearPoll();
+    }
+    if (activeRecordingIdRef.current === rec.id) {
+      setActiveRecordingId(null);
+    }
+
+    try {
+      await api.deleteRecording(rec.id);
+      if (!mountedRef.current) return;
+      setSelectedId(null);
+      setSelectedRecording(null);
+      setTitleDraft("");
+      setIsEditing(false);
+      setSplitMode(false);
+      setMobileView("library");
+      setSelectedForStitch((prev) => prev.filter((item) => item !== rec.id));
+      await refreshList();
+      showToast("Recording deleted.", "info");
+    } catch (err) {
+      showToast(errorMessage(err, "Failed to delete recording."), "error");
+    }
+  }, [cancelPreview, clearPoll, closeWs, refreshList, selectedRecording, showToast]);
+
+  // Stitch flow
+  const handleToggleSelectMode = useCallback(() => {
+    setSelectMode((prev) => {
+      if (prev) {
+        setSelectedForStitch([]);
+      }
+      return !prev;
+    });
+  }, []);
+
+  const handleToggleStitchItem = useCallback((id: string) => {
+    setSelectedForStitch((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  }, []);
+
+  const handleOpenStitchModal = useCallback(() => {
+    setStitchError(null);
+    setStitchModalOpen(true);
+  }, []);
+
+  const handleStitch = useCallback(
+    async (payload: StitchPayload) => {
+      setIsStitching(true);
+      setStitchError(null);
+      try {
+        const stitched = await api.stitchRecordings(payload);
+        if (!mountedRef.current) return;
+        setStitchModalOpen(false);
+        setSelectMode(false);
+        setSelectedForStitch([]);
+        setSelectedId(stitched.id);
+        applySelectedDetail(stitched, {
+          preserveViewMode: false,
+          resetPlayback: true,
+        });
+        setMobileView("note");
+        await refreshList();
+        showToast("Stitched recording created.", "info");
+      } catch (err) {
+        setStitchError(errorMessage(err, "Failed to stitch recordings."));
+      } finally {
+        if (mountedRef.current) {
+          setIsStitching(false);
+        }
+      }
+    },
+    [applySelectedDetail, refreshList, showToast],
+  );
+
+  // Settings modal handlers
+  const handleRefreshGoogleStatus = useCallback(async () => {
+    setIsRefreshingAuth(true);
+    try {
+      const status = await api.getGoogleAuthStatus();
+      if (mountedRef.current) {
+        setGoogleStatus(status);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setIsRefreshingAuth(false);
+      }
+    }
+  }, []);
+
+  const handleOpenSettings = useCallback(() => {
+    setSettingsOpen(true);
+    void handleRefreshGoogleStatus().catch(() => {
+      // Errors are handled inside SettingsModal when explicitly refreshed.
+    });
+  }, [handleRefreshGoogleStatus]);
+
+  const handleUpdateSettings = useCallback(async (patch: SettingsUpdate) => {
+    const updated = await api.updateSettings(patch);
+    if (!mountedRef.current) return;
+    setSettings(updated);
+    if (patch.default_asr_engine !== undefined) {
+      setEngine(updated.default_asr_engine);
+    }
+  }, []);
+
+  const allWords = useMemo<TranscriptWord[]>(() => {
+    if (!selectedRecording) return [];
+    const out: TranscriptWord[] = [];
+    for (const seg of selectedRecording.segments) {
+      for (const word of seg.words) {
+        out.push(word);
+      }
+    }
+    return out;
+  }, [selectedRecording]);
+
+  const hasActiveRevision = Boolean(selectedRecording?.active_revision);
+  const canOperateOnAudio =
+    selectedRecording !== null &&
+    selectedRecording.status === "ready" &&
+    Boolean(selectedRecording.active_audio_asset_id);
+
+  return (
+    <div className="app-shell" data-mobile-view={mobileView}>
+      <LibraryView
+        recordings={recordings}
+        selectedId={selectedId}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        onSelectRecording={handleSelectRecording}
+        onImportFile={(file) => {
+          void handleImportFile(file);
+        }}
+        isImporting={isImporting}
+        theme={theme}
+        onToggleTheme={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+        onOpenSettings={handleOpenSettings}
+        selectMode={selectMode}
+        selectedForStitch={selectedForStitch}
+        onToggleSelectMode={handleToggleSelectMode}
+        onToggleStitchItem={handleToggleStitchItem}
+        onOpenStitchModal={handleOpenStitchModal}
+        isLoadingList={isLoadingList}
+        recorderProps={{
+          isRecording: activeRecordingId !== null,
+          isBusy: isRecorderBusy,
+          engine,
+          elapsedMs,
+          levelRms,
+          onEngineChange: setEngine,
+          onStart: () => {
+            void handleStartRecording();
+          },
+          onStop: () => {
+            void handleStopRecording();
+          },
+        }}
+      />
+
+      <main className="workspace-pane" aria-label="Note workspace">
+        {!selectedRecording ? (
+          <div className="empty-state">
+            {isLoadingDetail ? (
+              <p>Loading recording...</p>
+            ) : (
+              <>
+                <h2>No recording selected</h2>
+                <p>
+                  Select a note from the library, tap Record to capture audio, or
+                  import a recording file.
+                </p>
+              </>
+            )}
+          </div>
+        ) : (
+          <>
+            <header className="workspace-header" style={{ flexWrap: "nowrap" }}>
+              <div className="workspace-title-group">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon btn-sm mobile-back-btn"
+                  aria-label="Back to library"
+                  onClick={() => setMobileView("library")}
+                >
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M15 18l-6-6 6-6" />
+                  </svg>
+                </button>
+
+                <input
+                  ref={titleInputRef}
+                  type="text"
+                  className="note-title-input"
+                  value={titleDraft}
+                  aria-label="Recording title"
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onBlur={() => {
+                    void handleSaveTitle();
+                  }}
+                  onKeyDown={handleTitleKeyDown}
+                />
+              </div>
+
+              <div className="workspace-actions" style={{ flexWrap: "nowrap" }}>
+                {hasActiveRevision &&
+                  selectedRecording.status === "ready" &&
+                  !isEditing && (
+                    <div
+                      className="segmented"
+                      role="group"
+                      aria-label="Transcript view mode"
+                    >
+                      <button
+                        type="button"
+                        className={viewMode === "raw" ? "active" : undefined}
+                        aria-pressed={viewMode === "raw"}
+                        onClick={() => setViewMode("raw")}
+                      >
+                        Raw
+                      </button>
+                      <button
+                        type="button"
+                        className={viewMode === "refined" ? "active" : undefined}
+                        aria-pressed={viewMode === "refined"}
+                        onClick={() => setViewMode("refined")}
+                      >
+                        {providerLabel(selectedRecording.active_revision?.provider)}
+                      </button>
+                      <button
+                        type="button"
+                        className={viewMode === "diff" ? "active" : undefined}
+                        aria-pressed={viewMode === "diff"}
+                        onClick={() => setViewMode("diff")}
+                      >
+                        Diff
+                      </button>
+                    </div>
+                  )}
+
+                {selectedRecording.status === "ready" && (
+                  <button
+                    type="button"
+                    className={`btn btn-sm${isEditing ? " btn-primary" : ""}`}
+                    onClick={() => {
+                      setSplitMode(false);
+                      setIsEditing((prev) => !prev);
+                    }}
+                  >
+                    {isEditing ? "Editing" : "Edit"}
+                  </button>
+                )}
+
+                <div ref={moreMenuRef} style={{ position: "relative" }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-icon btn-sm"
+                    aria-label="More actions"
+                    aria-haspopup="menu"
+                    aria-expanded={moreMenuOpen}
+                    onClick={() => setMoreMenuOpen((prev) => !prev)}
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      aria-hidden="true"
+                    >
+                      <circle cx="12" cy="5" r="1.8" />
+                      <circle cx="12" cy="12" r="1.8" />
+                      <circle cx="12" cy="19" r="1.8" />
+                    </svg>
+                  </button>
+
+                  {moreMenuOpen && (
+                    <div
+                      role="menu"
+                      style={{
+                        position: "absolute",
+                        top: "calc(100% + 6px)",
+                        right: 0,
+                        minWidth: 204,
+                        padding: 6,
+                        background: "var(--surface)",
+                        border: "1px solid var(--border)",
+                        borderRadius: "var(--radius-md)",
+                        boxShadow: "var(--shadow-md)",
+                        zIndex: 40,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 2,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="btn btn-ghost btn-sm"
+                        style={{ justifyContent: "flex-start", width: "100%" }}
+                        disabled={
+                          !selectedRecording.active_audio_asset_id ||
+                          selectedRecording.status === "recording" ||
+                          selectedRecording.status === "transcribing"
+                        }
+                        onClick={() => {
+                          void handleRetranscribe("earlybird");
+                        }}
+                      >
+                        Re-transcribe Local
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="btn btn-ghost btn-sm"
+                        style={{ justifyContent: "flex-start", width: "100%" }}
+                        disabled={
+                          !selectedRecording.active_audio_asset_id ||
+                          selectedRecording.status === "recording" ||
+                          selectedRecording.status === "transcribing"
+                        }
+                        onClick={() => {
+                          void handleRetranscribe("google_agy");
+                        }}
+                      >
+                        Re-transcribe Google
+                      </button>
+
+                      {hasActiveRevision && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="btn btn-ghost btn-sm"
+                          style={{ justifyContent: "flex-start", width: "100%" }}
+                          onClick={() => {
+                            void handleRevertToRaw();
+                          }}
+                        >
+                          Revert to Raw
+                        </button>
+                      )}
+
+                      <div
+                        role="separator"
+                        style={{
+                          height: 1,
+                          background: "var(--border)",
+                          margin: "4px 2px",
+                        }}
+                      />
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="btn btn-ghost btn-sm"
+                        style={{
+                          justifyContent: "flex-start",
+                          width: "100%",
+                          color: "var(--record)",
+                        }}
+                        onClick={() => {
+                          void handleDeleteRecording();
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </header>
+
+            {selectedRecording.active_audio_asset_id &&
+              selectedRecording.status !== "recording" && (
+                <AudioPlayerBar
+                  audioRef={audioRef}
+                  recordingId={selectedRecording.id}
+                  durationMs={selectedRecording.total_duration_ms}
+                  currentTimeMs={currentTimeMs}
+                  isPlaying={isPlaying}
+                  playbackRate={playbackRate}
+                  splitMode={splitMode}
+                  disabled={!canOperateOnAudio}
+                  onTogglePlay={handleTogglePlay}
+                  onSeekMs={handleSeekMs}
+                  onCycleRate={handleCycleRate}
+                  onToggleSplitMode={handleToggleSplitMode}
+                  onTimeUpdateMs={setCurrentTimeMs}
+                  onPlayingChange={setIsPlaying}
+                />
+              )}
+
+            {splitMode && canOperateOnAudio && (
+              <SpectrogramEditor
+                recordingId={selectedRecording.id}
+                durationMs={selectedRecording.total_duration_ms}
+                currentTimeMs={currentTimeMs}
+                words={allWords}
+                splitMs={splitMs}
+                isSplitting={isSplitting}
+                onChangeSplitMs={setSplitMs}
+                onPreviewRange={handlePreviewRange}
+                onExecuteSplit={handleExecuteSplit}
+                onClose={() => {
+                  cancelPreview();
+                  setSplitMode(false);
+                }}
+              />
+            )}
+
+            <div className="workspace-scroll">
+              <TranscriptView
+                recording={selectedRecording}
+                viewMode={viewMode}
+                currentTimeMs={currentTimeMs}
+                isEditing={isEditing}
+                splitMode={splitMode}
+                splitMs={splitMs}
+                liveSegments={liveSegments}
+                onSeekAndPlay={handleSeekAndPlay}
+                onSelectSplitMs={setSplitMs}
+                onSaveManualEdit={handleSaveManualEdit}
+                onCancelEdit={() => setIsEditing(false)}
+                onSwitchToDiff={() => setViewMode("diff")}
+                onRevertToRaw={() => {
+                  void handleRevertToRaw();
+                }}
+                isSavingEdit={isSavingEdit}
+              />
+            </div>
+
+            {selectedRecording.status === "ready" && !isEditing && (
+              <CleanupButton
+                busy={isPolishing}
+                onClick={() => {
+                  void handlePolish();
+                }}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        devices={devices}
+        googleStatus={googleStatus}
+        isRefreshingAuth={isRefreshingAuth}
+        onClose={() => setSettingsOpen(false)}
+        onUpdateSettings={handleUpdateSettings}
+        onRefreshGoogleStatus={handleRefreshGoogleStatus}
+      />
+
+      <StitchModal
+        open={stitchModalOpen}
+        availableRecordings={recordings}
+        initialOrderedIds={selectedForStitch}
+        onClose={() => {
+          if (!isStitching) {
+            setStitchModalOpen(false);
+            setStitchError(null);
+          }
+        }}
+        onStitch={handleStitch}
+        isSubmitting={isStitching}
+        error={stitchError}
+      />
+
+      {toast && (
+        <div className="toast-container" role="status" aria-live="polite">
+          <div
+            className={`toast${
+              toast.tone === "error"
+                ? " error"
+                : toast.tone === "warn"
+                  ? " warn"
+                  : ""
+            }`}
+          >
+            <span>{toast.message}</span>
+            <button
+              type="button"
+              onClick={dismissToast}
+              aria-label="Dismiss notification"
+              style={{
+                border: "none",
+                background: "transparent",
+                color: "inherit",
+                cursor: "pointer",
+                fontSize: 16,
+                lineHeight: 1,
+                padding: 0,
+                opacity: 0.85,
+              }}
+            >
+              &times;
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

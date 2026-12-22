@@ -293,3 +293,29 @@ def test_google_agy_transcription_api(tmp_path: Path) -> None:
                 assert seg["start_ms"] <= w["start_ms"] <= w["end_ms"] <= seg["end_ms"]
                 assert w["start_ms"] >= prev_start
                 prev_start = w["start_ms"]
+
+
+def test_cors_expose_headers_and_spa_serving(tmp_path: Path) -> None:
+    app = create_app(Settings(data_dir=tmp_path))
+    with TestClient(app) as client:
+        r_cors = client.get(
+            "/api/health",
+            headers={"Origin": "http://localhost:5173"},
+        )
+        assert r_cors.status_code == 200
+        expose_header = r_cors.headers.get("access-control-expose-headers", "")
+        exposed = {h.strip().lower() for h in expose_header.split(",") if h.strip()}
+        assert "x-n-frames" in exposed, f"Missing X-N-Frames in {expose_header!r}"
+        assert "x-duration-ms" in exposed, f"Missing X-Duration-Ms in {expose_header!r}"
+
+        r_missing = client.get("/api/does-not-exist")
+        assert r_missing.status_code == 404
+        assert "application/json" in r_missing.headers.get("content-type", "")
+
+        dist_index = app.state.service.settings.workspace_root / "frontend" / "dist" / "index.html"
+        if dist_index.is_file():
+            r_spa = client.get("/")
+            assert r_spa.status_code == 200
+            assert "text/html" in r_spa.headers.get("content-type", "")
+            assert "OpenPlaud" in r_spa.text
+
