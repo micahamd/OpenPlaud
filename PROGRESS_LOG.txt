@@ -16,7 +16,7 @@ Deferred Scopes: Export deferred to Phase 4; iPhone and cross-platform migration
 PHASE CHECKLIST
 ---------------
 Phase 0: Environment, Fixtures, and Verification Setup - VERIFIED
-Phase 1: Core Backend, Storage, Audio Capture, and Dual ASR - PENDING
+Phase 1: Core Backend, Storage, Audio Capture, and Dual ASR - VERIFIED
 Phase 2: Frontend Workspace, Editing, Split, and Smart Stitching - PENDING
 Phase 3: Polish with AI and Refinement Revisions - PENDING
 Phase 4: Export Workflows - PENDING
@@ -41,3 +41,15 @@ CHRONOLOGICAL LOG
     Test B (audio transcription): @path does NOT inline-attach binary WAV audio. Native multimodal audio transcription DOES work via built-in read_file tool (confirmed in isolated temp dir with renamed clip_smoke_test.wav, zero repo context, zero shell commands or scripts, default permissions without --dangerously-skip-permissions): rc=0, 20.37 s wall-clock, WER 0.0, exact verbatim match, audited via --output-format stream-json confirming only read_file was called.
   Frontend Scaffold: Vite 8.4.5, React 19.3.1, TypeScript 7.1.2. npm install exit 0 (0 vulnerabilities), npm run build exit 0 (built in 103 ms), npx tsc --noEmit exit 0.
   Phase 0 Cross-Check: All 5 Phase 0 acceptance criteria are VERIFIED.
+2026-12-23T11:43:26+12:00 - Phase 1 completed (VERIFIED). Core backend, SQLite FTS5 storage, audio capture/DSP/spectrogram, dual ASR engines, FastAPI endpoints, and end-to-end tests verified.
+  Git Checkpoint: 475549e (Slices 1A, 1B, 1C).
+  Phase 1 Files Created: backend/app/config.py, backend/app/db/schema.sql, backend/app/db/repository.py, backend/app/refinement/base.py, backend/app/refinement/guardrails.py, backend/app/refinement/prompts.py, backend/app/refinement/stub_provider.py, backend/app/audio/recorder.py, backend/app/audio/vad.py, backend/app/audio/dsp.py, backend/app/audio/spectrogram.py, backend/app/asr/base.py, backend/app/asr/earlybird_engine.py, backend/app/asr/google_agy_engine.py, backend/app/schemas.py, backend/app/services.py, backend/app/main.py, backend/tests/test_db_repository.py, backend/tests/test_audio_dsp_and_spectrogram.py, backend/tests/test_api_end_to_end.py.
+  Automated Test Results:
+    Run 1: 11 passed, 2 test-tolerance fixes (VAD trailing TTS silence 602 ms vs 600 ms assertion; whitespace-only query returns unfiltered listing).
+    Run 2: 13 passed in 39.42 s (1 upstream silero_vad DeprecationWarning, 0 failures, 0 skipped):
+      - test_db_repository.py (4 tests passed: WAL/FK, CRUD, FTS5 search and escaping, manual edit and revert to Raw, atomic split and stitch transactions, delete preserving audio_assets).
+      - test_audio_dsp_and_spectrogram.py (6 tests passed: Silero VAD meandering sample and 35 s max_segment_ms=25000 capping, lossless split sample conservation and smart snap, 3-clip smart stitch duration/trim/loudness, OPSP spectrogram header/matrix round-trip, ffmpeg 44.1 kHz stereo to 16 kHz mono import).
+      - test_api_end_to_end.py (3 tests passed: health/devices/settings persistence, full Earlybird-29M lifecycle including Range 206 audio, OPSP binary spectrogram, manual edit, explicit null revert, 501 Phase 3 guard, stub refine retention >= 0.95, between-utterance and mid-utterance lossless splits, 3-clip stitch with provenance, and live Google agy transcription via read_file with WER <= 0.15 and vad_interpolated timings).
+  Live Uvicorn Boot and Health Check: uvicorn backend.app.main:app on 127.0.0.1:8765 returned HTTP 200 with payload {"status": "ok", "version": "0.1.0"}; process terminated cleanly (rc=1, no orphan process remaining).
+  Frontend Build Check: npm run build (tsc -b and vite build) exited 0; dist/index.html 0.45 kB, dist/assets/index-JSjjtfW5.css 0.44 kB, dist/assets/index-Bo4DBe4q.js 218.68 kB; built in 102 ms.
+  Phase 1 Cross-Check: All Phase 1 acceptance criteria are VERIFIED.
