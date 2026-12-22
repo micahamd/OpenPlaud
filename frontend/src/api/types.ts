@@ -1,0 +1,190 @@
+export type AsrEngine = "earlybird" | "google_agy";
+
+export type RevisionProvider = "stub" | "google_agy" | "local_llm" | "manual";
+
+export type RecordingStatus = "recording" | "transcribing" | "ready" | "error";
+
+export type TimingSource = "earlybird_stream" | "vad_interpolated";
+
+export interface HealthData {
+  status: string;
+  version: string;
+}
+
+export interface AudioDevice {
+  index: number;
+  name: string;
+  max_input_channels: number;
+  default_samplerate: number;
+  is_default: boolean;
+}
+
+export interface SettingsData {
+  default_asr_engine: AsrEngine;
+  default_input_device: number | null;
+  agy_model: string;
+  agy_executable: string | null;
+  ffmpeg_executable: string | null;
+  vad_min_silence_ms: number;
+  vad_speech_pad_ms: number;
+  vad_max_segment_ms: number;
+}
+
+export interface SettingsUpdate {
+  default_asr_engine?: AsrEngine;
+  default_input_device?: number | null;
+  agy_model?: string;
+}
+
+export interface GoogleAuthStatus {
+  available: boolean;
+  authenticated: boolean;
+  executable: string | null;
+  model: string;
+  model_available: boolean;
+  quota_summary: string;
+}
+
+export interface AudioAsset {
+  id: string;
+  file_path: string;
+  sample_rate: number;
+  channels: number;
+  duration_ms: number;
+  sha256: string;
+  created_at: string;
+}
+
+export interface RecordingClip {
+  id: string;
+  recording_id: string;
+  order_index: number;
+  source_asset_id: string;
+  source_start_ms: number;
+  source_end_ms: number;
+  timeline_start_ms: number;
+  timeline_end_ms: number;
+  source_recording_id: string | null;
+}
+
+export interface TranscriptWord {
+  id: string;
+  segment_id: string;
+  recording_id: string;
+  order_index: number;
+  word: string;
+  start_ms: number;
+  end_ms: number;
+  confidence: number;
+  timing_source: TimingSource;
+}
+
+export interface TranscriptSegment {
+  id: string;
+  recording_id: string;
+  clip_id: string;
+  order_index: number;
+  start_ms: number;
+  end_ms: number;
+  raw_text: string;
+  pause_before_ms: number;
+  words: TranscriptWord[];
+}
+
+export interface RefinementRevision {
+  id: string;
+  recording_id: string;
+  provider: RevisionProvider;
+  model_name: string;
+  prompt_version: string;
+  parent_revision_id: string | null;
+  segment_map: Record<string, string>;
+  segment_map_json: string;
+  full_refined_text: string;
+  retention_score: number;
+  flagged_segment_ids: string[];
+  flagged_segment_ids_json: string;
+  created_at: string;
+}
+
+export interface RecordingSummary {
+  id: string;
+  title: string;
+  status: RecordingStatus;
+  transcription_engine: AsrEngine;
+  active_audio_asset_id: string | null;
+  active_revision_id: string | null;
+  total_duration_ms: number;
+  is_stitched: boolean;
+  error_message: string | null;
+  archived: boolean;
+  created_at: string;
+  updated_at: string;
+  revision_count: number;
+  active_provider: RevisionProvider | null;
+  preview_text: string;
+}
+
+export interface RecordingDetail {
+  id: string;
+  title: string;
+  status: RecordingStatus;
+  transcription_engine: AsrEngine;
+  active_audio_asset_id: string | null;
+  active_revision_id: string | null;
+  total_duration_ms: number;
+  is_stitched: boolean;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+  archived: boolean;
+  audio_asset: AudioAsset | null;
+  clips: RecordingClip[];
+  segments: TranscriptSegment[];
+  revisions: RefinementRevision[];
+  active_revision: RefinementRevision | null;
+  raw_text: string;
+  active_text: string;
+}
+
+export interface SpectrogramMeta {
+  spec_path: string | null;
+  sample_rate: number;
+  hop_length: number;
+  n_mels: number;
+  n_frames: number;
+  duration_ms: number;
+  frame_ms: number;
+}
+
+export interface SpectrogramData {
+  sampleRate: number;
+  hopLength: number;
+  nMels: number;
+  nFrames: number;
+  durationMs: number;
+  frameMs: number;
+  data: Uint8Array;
+}
+
+export interface SplitResponse {
+  effective_split_ms: number;
+  split_sample: number;
+  boundary_repolish_suggested: boolean;
+  part1: RecordingDetail;
+  part2: RecordingDetail;
+}
+
+export type WsEvent =
+  | { type: "level"; rms: number; peak: number; elapsed_ms: number }
+  | { type: "status"; status: RecordingStatus; segments_total: number }
+  | {
+      type: "segment";
+      index: number;
+      total: number;
+      text: string;
+      start_ms: number;
+      end_ms: number;
+    }
+  | { type: "ready"; recording_id: string }
+  | { type: "error"; error: string };

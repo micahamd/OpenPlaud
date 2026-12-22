@@ -21,6 +21,7 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from backend.app.config import Settings
 from backend.app.db.repository import _UNSET
@@ -72,6 +73,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=[
+            "X-Sample-Rate",
+            "X-Hop-Length",
+            "X-N-Mels",
+            "X-N-Frames",
+            "X-Duration-Ms",
+            "X-Frame-Ms",
+        ],
     )
 
     @application.get("/api/health", response_model=HealthResponse)
@@ -309,6 +318,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             pass
         finally:
             service.event_hub.unsubscribe(recording_id, sub)
+
+    dist_dir = service.settings.workspace_root / "frontend" / "dist"
+    index_html = dist_dir / "index.html"
+    if index_html.is_file():
+        assets_dir = dist_dir / "assets"
+        if assets_dir.is_dir():
+            application.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+        resolved_dist = dist_dir.resolve()
+
+        @application.get("/{full_path:path}")
+        def serve_spa(full_path: str) -> FileResponse:
+            if (
+                full_path == "api"
+                or full_path.startswith("api/")
+                or full_path == "ws"
+                or full_path.startswith("ws/")
+            ):
+                raise HTTPException(status_code=404, detail="Not found")
+            if full_path:
+                candidate = (resolved_dist / full_path).resolve()
+                if (
+                    candidate.is_relative_to(resolved_dist)
+                    and candidate != resolved_dist
+                    and candidate.is_file()
+                ):
+                    return FileResponse(path=str(candidate))
+            return FileResponse(path=str(index_html))
 
     return application
 
