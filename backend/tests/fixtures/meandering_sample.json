@@ -1,0 +1,30 @@
+{
+  "sample_rate": 16000,
+  "duration_ms": 32785,
+  "segments": [
+    {
+      "id": "seg_1",
+      "text": "Today I want to record a quick note about neural speech recognition and local audio editing.",
+      "start_ms": 1000,
+      "end_ms": 6704,
+      "duration_ms": 5704,
+      "pause_before_ms": 1000
+    },
+    {
+      "id": "seg_2",
+      "text": "Sometimes when I think out loud I wander off topic and pause for several seconds before finishing my thought.",
+      "start_ms": 11704,
+      "end_ms": 18192,
+      "duration_ms": 6488,
+      "pause_before_ms": 5000
+    },
+    {
+      "id": "seg_3",
+      "text": "Finally we need to split transcripts accurately using both words and a spectrogram.",
+      "start_ms": 26192,
+      "end_ms": 31785,
+      "duration_ms": 5593,
+      "pause_before_ms": 8000
+    }
+  ]
+}

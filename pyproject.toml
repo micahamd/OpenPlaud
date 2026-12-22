@@ -1,0 +1,31 @@
+[project]
+name = "openplaud"
+version = "0.1.0"
+description = "OpenPlaud local speech recording, transcription, and audio editing prototype"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "websockets",
+    "python-multipart",
+    "pydantic",
+    "pydantic-settings",
+    "sounddevice",
+    "soundfile",
+    "numpy",
+    "scipy",
+    "silero-vad",
+    "onnxruntime",
+    "huggingface_hub",
+    "torch",
+    "transformers>=5",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "httpx",
+]
+
+[tool.uv]
+package = false
