@@ -1,0 +1,10 @@
+data/
+.env
+.env.*
+.venv/
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/

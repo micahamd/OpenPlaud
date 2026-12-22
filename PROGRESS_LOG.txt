@@ -1,0 +1,27 @@
+OPENPLAUD MASTER PROGRESS LOG
+=============================
+
+PROJECT OVERVIEW
+----------------
+Name: OpenPlaud
+Platform: Local Windows prototype with future iPhone and cross-platform migration
+Language Scope: English only
+Persistence: Embedded SQLite with FTS5
+ASR Engines: Dual engines comprising local Earlybird-29M and Google Antigravity CLI
+Transcript Editing: Manual Transcript Editing stored non-destructively as versioned manual entries in refinement_revisions (preserving immutable raw ASR segments and audio timing) alongside Polish with AI
+Splitting: Bidirectional Word and Spectrogram Split
+Stitching: Smart Stitching
+Deferred Scopes: Export deferred to Phase 4; iPhone and cross-platform migration deferred to Phase 5
+
+PHASE CHECKLIST
+---------------
+Phase 0: Environment, Fixtures, and Verification Setup - IN_PROGRESS
+Phase 1: Core Backend, Storage, Audio Capture, and Dual ASR - PENDING
+Phase 2: Frontend Workspace, Editing, Split, and Smart Stitching - PENDING
+Phase 3: Polish with AI and Refinement Revisions - PENDING
+Phase 4: Export Workflows - PENDING
+Phase 5: iPhone and Cross-Platform Migration - PENDING
+
+CHRONOLOGICAL LOG
+-----------------
+2026-12-23T11:24:15.0362186+12:00 - Phase 0 started (IN_PROGRESS). Initializing repository, .gitignore, and master progress log.
