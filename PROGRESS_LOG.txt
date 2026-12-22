@@ -15,7 +15,7 @@ Deferred Scopes: Export deferred to Phase 4; iPhone and cross-platform migration
 
 PHASE CHECKLIST
 ---------------
-Phase 0: Environment, Fixtures, and Verification Setup - IN_PROGRESS
+Phase 0: Environment, Fixtures, and Verification Setup - VERIFIED
 Phase 1: Core Backend, Storage, Audio Capture, and Dual ASR - PENDING
 Phase 2: Frontend Workspace, Editing, Split, and Smart Stitching - PENDING
 Phase 3: Polish with AI and Refinement Revisions - PENDING
@@ -25,3 +25,19 @@ Phase 5: iPhone and Cross-Platform Migration - PENDING
 CHRONOLOGICAL LOG
 -----------------
 2026-12-23T11:24:15.0362186+12:00 - Phase 0 started (IN_PROGRESS). Initializing repository, .gitignore, and master progress log.
+2026-12-23T11:33:41+12:00 - Phase 0 completed (VERIFIED). All environment setup, fixtures, and dual engine smoke tests verified.
+  Git Checkpoints: 3adfbae (Step 0.1) and 5426f2e (Steps 0.2 and 0.3).
+  Python Environment (Python 3.12.8 via uv .venv): torch 2.16.0+cpu (CUDA available: False), transformers 5.27.1, silero_vad 6.3, onnxruntime 1.32.0, sounddevice 0.5.6, soundfile 0.14.0, fastapi 0.168.4, numpy 2.5.5, scipy 1.18.1, huggingface_hub 2.8.0, safetensors 0.8.0, pytest 9.2.0, httpx 0.29.0.
+  Audio Hardware: 33 total sounddevice devices, 18 input devices, default index 1 ("Microphone Array (Intel Smart...") at 44100.0 Hz.
+  Audio Fixtures: meandering_sample.wav (32.785 s, 16 kHz mono PCM_16, 3 segments with 5.0 s and 8.0 s silence gaps) and phrase1_16k.wav (6.104 s, 16 kHz mono PCM_16).
+  HuggingFace Repo Files (sahilmahendrakar/Earlybird-29M): earlybird.py (18136 bytes), earlybird.safetensors (16786038 bytes), tokenizer.json (820443 bytes), config.json (1537 bytes), generation_config.json (247 bytes), tokenizer_config.json (242 bytes), LICENSE (1074 bytes), NOTICE (1302 bytes), README.md (7434 bytes).
+  HuggingFace Auth Note: Expired cached token ("fish-token") triggers HTTP 401 on public repo access unless HF_HUB_DISABLE_IMPLICIT_TOKEN=1 or token=False is used. Phase 1 must handle this cleanly without modifying vendor earlybird.py.
+  Earlybird API Summary (earlybird.py): SR=16000, STEP=1280 (80 ms), CPU-only (threads=1 default), Earlybird.from_pretrained(repo, threads=1), eb.stream(guess=2) returning Stream with feed(audio), finish(), reset(), and update(), eb.transcribe(audio, sr=16000), eb.updates(audio, sr=16000, guess=2), Update(time, text, words, guess). Requires transformers>=5 (MoonshineStreamingForConditionalGeneration). min_s=0.24 suppresses first two 80 ms updates. SentencePiece leading marker splits words. Per-segment transcribe() omits terminal period; full-recording transcribe() keeps sentence periods.
+  Silero VAD (onnx=True): load 0.078 s, infer 0.168 s, detected exactly 3 segments ([1122, 5982] ms, [11778, 17470] ms, [26402, 31070] ms) within -42.7 ms to +57.7 ms of actual acoustic energy onset and offset, cleanly excluding 5.0 s and 8.0 s silence gaps.
+  Earlybird-29M Benchmarks (CPU, threads=1): cold load 17.488 s (incl download), cached load 4.628 s; eb.stream() 0.0000 normalized WER (48/48 exact words), overall RTF 0.608 (seg0 0.580, seg1 0.630, seg2 0.608); eb.transcribe() per-segment RTF approx 0.04, full-recording 1.489 s with 0.0000 WER; zero silence hallucinations.
+  Word Timestamp Calibration Notes: first-seen lags VAD start by +240 to +400 ms (mean +320 ms) and precedes VAD end by -188 to -300 ms (mean -247 ms); rare final words ("a spectrogram") can stay below 0.7 confidence (0.647, 0.540) while still exact, so always flush and commit on VAD end and finish(); mid-utterance words can flicker briefly ("neural" / "mural"), so streaming UI needs a mutable trailing buffer.
+  Google Antigravity CLI (agy) Smoke Test: executable C:\Users\micah\AppData\Local\agy\bin\agy.EXE, model gemini-helium-low, quota 85% remaining. Critical flag order: all flags MUST precede --print <prompt>. Always read envelope["structured_output"] (not response).
+    Test A (structured JSON cleanup): rc=0, 11.486 s wall-clock (7.562 s envelope duration, 2 turns), stderr empty, schema valid, all content retained. Envelope keys: conversation_id, status, response, duration_seconds, num_turns, structured_output, json_schema, usage.
+    Test B (audio transcription): @path does NOT inline-attach binary WAV audio. Native multimodal audio transcription DOES work via built-in read_file tool (confirmed in isolated temp dir with renamed clip_smoke_test.wav, zero repo context, zero shell commands or scripts, default permissions without --dangerously-skip-permissions): rc=0, 20.37 s wall-clock, WER 0.0, exact verbatim match, audited via --output-format stream-json confirming only read_file was called.
+  Frontend Scaffold: Vite 8.4.5, React 19.3.1, TypeScript 7.1.2. npm install exit 0 (0 vulnerabilities), npm run build exit 0 (built in 103 ms), npx tsc --noEmit exit 0.
+  Phase 0 Cross-Check: All 5 Phase 0 acceptance criteria are VERIFIED.
