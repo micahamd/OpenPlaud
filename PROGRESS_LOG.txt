@@ -17,7 +17,7 @@ PHASE CHECKLIST
 ---------------
 Phase 0: Environment, Fixtures, and Verification Setup - VERIFIED
 Phase 1: Core Backend, Storage, Audio Capture, and Dual ASR - VERIFIED
-Phase 2: Frontend Workspace, Editing, Split, and Smart Stitching - PENDING
+Phase 2: Frontend Workspace, Editing, Split, and Smart Stitching - VERIFIED
 Phase 3: Polish with AI and Refinement Revisions - PENDING
 Phase 4: Export Workflows - PENDING
 Phase 5: iPhone and Cross-Platform Migration - PENDING
@@ -53,3 +53,16 @@ CHRONOLOGICAL LOG
   Live Uvicorn Boot and Health Check: uvicorn backend.app.main:app on 127.0.0.1:8765 returned HTTP 200 with payload {"status": "ok", "version": "0.1.0"}; process terminated cleanly (rc=1, no orphan process remaining).
   Frontend Build Check: npm run build (tsc -b and vite build) exited 0; dist/index.html 0.45 kB, dist/assets/index-JSjjtfW5.css 0.44 kB, dist/assets/index-Bo4DBe4q.js 218.68 kB; built in 102 ms.
   Phase 1 Cross-Check: All Phase 1 acceptance criteria are VERIFIED.
+2026-12-23T11:59:34+12:00 - Phase 2 completed (VERIFIED). Minimalist workspace UI, non-destructive manual editing, Raw/Edited/Polished/Diff views, interactive spectrogram and split, smart stitching, mobile responsive polish, and live browser verification completed.
+  Git Checkpoints: c4dd4fe (Slice 2A backend static mount, CORS expose_headers, Vite proxy, API client, diff/format utilities, design system, run_openplaud.ps1) and 24c0e14 (Slices 2B-1, 2B-2, and 2C components, App.tsx, CORS/SPA pytest check).
+  Mobile Responsive Polish: Applied @media (max-width: 640px) two-row .workspace-header and .audio-player-bar wrap in frontend/src/index.css eliminating button clipping at 390x844.
+  Frontend Build and Lint Verification: npx tsc -p tsconfig.app.json --noEmit exit 0; npx oxlint 0 warnings and 0 errors across components and App.tsx; npm run build exit 0 (index-C2IihrWT.css 15.28 kB, index-DMOERZHr.js 285.64 kB, built in 111 ms).
+  Backend Regression Suite: .venv\Scripts\pytest.exe -v passed 14/14 in 40.56 s (1 upstream silero_vad DeprecationWarning, 0 failures, 0 skipped), including test_cors_expose_headers_and_spa_serving.
+  Live Browser Verification on http://127.0.0.1:8765 (isolated temp DATA_DIR cleaned up afterward):
+    - Desktop 1280x800 layout and typography: PASS (all 3 paragraphs visible, bottom paragraph completely clear of bottom-right Polish with AI button, overlap: false).
+    - Manual Edit flow: PASS (saved segment 2 edit via POST manual-edit 200, Raw/Edited/Diff toggles verified with green diff-add highlight and immutable Raw text).
+    - Polish with AI stub flow: PASS (POST refine 200, Polished view updated with terminal periods while Raw preserved).
+    - Spectrogram / Split flow: PASS (1054x148 canvas rendered 3 distinct speech bands and dark silence gaps, click moved split cursor to 00:21.3, Split Here created Part 1 and Part 2 cleanly).
+    - Smart Stitch flow: PASS (selected Part 2 then Part 1, Stitch Recordings created merged note with Stitched badge and Part 2 before Part 1).
+    - Mobile 390x844 responsive check: initial run caught clipped Spectrogram / Split button in audio bar; fixed via CSS wrap media query and re-verified PASS (zero clipping, right edge 378/390 px, two-row header Raw/Polished/Diff clean, zero horizontal overflow, 0 console errors, 0 HTTP 4xx/5xx).
+  Phase 2 Cross-Check: All Phase 2 acceptance criteria are VERIFIED.

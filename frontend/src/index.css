@@ -1032,3 +1032,59 @@ textarea:focus-visible,
     bottom: 16px;
   }
 }
+
+/* Narrow Mobile Refinements (<= 640px) */
+@media (max-width: 640px) {
+  .workspace-header {
+    flex-wrap: wrap !important;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .workspace-title-group {
+    order: 1;
+    flex: 1 1 0%;
+    min-width: 0;
+    gap: 6px;
+  }
+
+  .note-title-input {
+    margin-left: 0;
+    padding: 4px 6px;
+  }
+
+  .workspace-actions {
+    display: contents;
+  }
+
+  .workspace-actions > * {
+    order: 2;
+    flex-shrink: 0;
+  }
+
+  .workspace-actions > .segmented {
+    order: 3;
+    flex: 1 1 100%;
+    display: flex;
+  }
+
+  .workspace-actions > .segmented button {
+    flex: 1 1 0%;
+  }
+
+  .audio-player-bar {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .audio-player-bar > button {
+    flex-shrink: 0;
+  }
+
+  .audio-scrubber {
+    min-width: 0;
+    flex: 1 1 calc(100% - 165px);
+  }
+}
