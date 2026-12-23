@@ -136,3 +136,7 @@ CHRONOLOGICAL LOG
     - Mobile 390x844 Library header with Refresh icon button fit cleanly (right edge 380/390 px, zero overflow): PASS
     - Console errors: 0; HTTP >= 400 requests: 0.
   Phase 4.5 Cross-Check: All Phase 4.5 acceptance criteria are VERIFIED.
+
+2026-12-23T19:42:00+12:00 - Phase 5 started (IN PROGRESS). Verified Windows baseline pushed to origin/Windows_dev at commit 7a4bb5db324e03996105291258065e2752c3f321 and branched ios_dev for standalone offline iPhone 16e (iOS 26/27) native app via Capacitor 8 SPM and GitHub Actions macos-26 unsigned IPA build.
+  Privacy Note: Public repository; no .env files, SMTP passwords, or personal account emails are committed.
+  Target Architecture: Capacitor 8 SPM shell, local Swift plugin OpenPlaudNative, AVAudioEngine 16 kHz capture, SQLite3 + FTS5 parity, Accelerate vDSP OPSP v1 spectrogram DSP, Apple SpeechAnalyzer + SpeechTranscriber (offline ASR), Apple FoundationModels (on-device Polish with AI), Keychain + Network.framework custom SMTP, native UIActivityViewController Share Sheet, and Sideloadly-ready unsigned IPA artifact.
