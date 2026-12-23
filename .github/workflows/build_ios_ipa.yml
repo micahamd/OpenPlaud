@@ -1,0 +1,129 @@
+name: Build iOS Unsigned IPA
+
+on:
+  push:
+    branches:
+      - ios_dev
+  workflow_dispatch:
+
+jobs:
+  build-and-test-ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "frontend/package-lock.json"
+
+      - name: Inspect Xcode and simulators
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun simctl list devices available | head -n 60
+
+      - name: Build and lint frontend
+        run: |
+          set -euo pipefail
+          cd frontend
+          npm ci
+          npx tsc -p tsconfig.app.json --noEmit
+          npx oxlint src/
+          npm run build
+
+      - name: Sync Capacitor iOS
+        run: |
+          set -euo pipefail
+          cd frontend
+          npx cap sync ios
+          python3 -c '
+          import pathlib, sys
+          cfg = pathlib.Path("ios/App/App/capacitor.config.json")
+          if not cfg.is_file():
+              print("ERROR: capacitor.config.json not found", file=sys.stderr)
+              sys.exit(1)
+          content = cfg.read_text(encoding="utf-8")
+          if "OpenPlaudNativePlugin" not in content:
+              print("ERROR: OpenPlaudNativePlugin not registered in capacitor.config.json", file=sys.stderr)
+              print(content, file=sys.stderr)
+              sys.exit(1)
+          print("Verified OpenPlaudNativePlugin in", cfg)
+          '
+
+      - name: Run Swift XCTest suite on iOS Simulator
+        run: |
+          set -euo pipefail
+          cd frontend/native-plugin
+          LIST_OUTPUT="$(xcodebuild -list)"
+          echo "$LIST_OUTPUT"
+          if ! echo "$LIST_OUTPUT" | grep -q "OpenplaudNative"; then
+            echo "ERROR: Scheme OpenplaudNative not listed by xcodebuild -list" >&2
+            exit 1
+          fi
+          SIM_UDID="$(python3 -c '
+          import json, re, subprocess, sys
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
+          data = json.loads(raw)
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              nums = tuple(int(x) for x in re.findall(r"\d+", runtime))
+              for dev in devices:
+                  name = dev.get("name", "")
+                  if dev.get("isAvailable") and name.startswith("iPhone"):
+                      candidates.append((nums, name, dev["udid"]))
+          if not candidates:
+              print("ERROR: No available iPhone simulator found", file=sys.stderr)
+              sys.exit(1)
+          candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+          print(candidates[0][2])
+          ')"
+          echo "Selected iOS Simulator UDID: $SIM_UDID"
+          xcodebuild test \
+            -scheme OpenplaudNative \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath "$GITHUB_WORKSPACE/build/PluginDerivedData" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build unsigned Release iphoneos app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project frontend/ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$GITHUB_WORKSPACE/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package OpenPlaud-unsigned.ipa
+        run: |
+          set -euo pipefail
+          APP_DIR="$GITHUB_WORKSPACE/build/DerivedData/Build/Products/Release-iphoneos/App.app"
+          test -f "$APP_DIR/Info.plist"
+          test -f "$APP_DIR/public/index.html"
+          rm -rf "$GITHUB_WORKSPACE/build/ipa"
+          mkdir -p "$GITHUB_WORKSPACE/build/ipa/Payload"
+          cp -R "$APP_DIR" "$GITHUB_WORKSPACE/build/ipa/Payload/App.app"
+          cd "$GITHUB_WORKSPACE/build/ipa"
+          zip -r -y "$GITHUB_WORKSPACE/build/OpenPlaud-unsigned.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/build/OpenPlaud-unsigned.ipa"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenPlaud-unsigned-ipa
+          path: build/OpenPlaud-unsigned.ipa
+          retention-days: 30
+          if-no-files-found: error
