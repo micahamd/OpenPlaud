@@ -127,3 +127,159 @@ export function computeWordDiff(rawText: string, editedText: string): DiffToken[
 
   return mergeAdjacent([...prefix, ...middle, ...suffix]);
 }
+
+export interface EntityDiffWarning {
+  kind: "number" | "negation" | "identifier";
+  rawTokens: string[];
+  polishedTokens: string[];
+  summary: string;
+}
+
+const NUMBER_TOKEN_RE = /\b\d+(?:[.,:/-]\d+)*(?:%|\b)/g;
+const NEGATION_WORD_SET = new Set([
+  "not",
+  "never",
+  "no",
+  "none",
+  "nothing",
+  "neither",
+  "nor",
+  "without",
+  "don't",
+  "doesn't",
+  "didn't",
+  "won't",
+  "wouldn't",
+  "can't",
+  "cannot",
+  "couldn't",
+  "shouldn't",
+  "isn't",
+  "aren't",
+  "wasn't",
+  "weren't",
+]);
+const IDENTIFIER_TOKEN_RE =
+  /\b(?:[a-z]+[A-Z][A-Za-z0-9]*|[A-Za-z0-9]+_[A-Za-z0-9_]+|[A-Z]{2,})\b/g;
+const IDENTIFIER_NOISE_SET = new Set([
+  "ok",
+  "um",
+  "uh",
+  "ah",
+  "er",
+  "oh",
+  "hm",
+  "mm",
+  "ha",
+  "ii",
+]);
+
+function normalizeApostrophes(input: string): string {
+  return input.replace(/[\u2018\u2019]/g, "'");
+}
+
+function multisetEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const sortedA = [...a].sort();
+  const sortedB = [...b].sort();
+  for (let i = 0; i < sortedA.length; i += 1) {
+    if (sortedA[i] !== sortedB[i]) return false;
+  }
+  return true;
+}
+
+function extractNumbers(input: string): string[] {
+  const matches = input.match(NUMBER_TOKEN_RE);
+  return matches ? matches : [];
+}
+
+function extractNegations(input: string): string[] {
+  const normalized = normalizeApostrophes(input);
+  const words = normalized.match(/[A-Za-z']+/g);
+  if (!words) return [];
+  const out: string[] = [];
+  for (const w of words) {
+    const lower = w.toLowerCase();
+    if (NEGATION_WORD_SET.has(lower)) {
+      out.push(lower);
+    }
+  }
+  return out;
+}
+
+function extractIdentifiers(input: string): string[] {
+  const matches = input.match(IDENTIFIER_TOKEN_RE);
+  if (!matches) return [];
+  const out: string[] = [];
+  for (const token of matches) {
+    if (IDENTIFIER_NOISE_SET.has(token.toLowerCase())) continue;
+    out.push(token);
+  }
+  return out;
+}
+
+export function analyzeSemanticEntityChanges(
+  rawText: string,
+  refinedText: string,
+): EntityDiffWarning[] {
+  const warnings: EntityDiffWarning[] = [];
+
+  const rawNumbers = extractNumbers(rawText);
+  const polishedNumbers = extractNumbers(refinedText);
+  if (!multisetEqual(rawNumbers, polishedNumbers)) {
+    warnings.push({
+      kind: "number",
+      rawTokens: rawNumbers,
+      polishedTokens: polishedNumbers,
+      summary: "Verify number",
+    });
+  }
+
+  const rawNegations = extractNegations(rawText);
+  const polishedNegations = extractNegations(refinedText);
+  if (!multisetEqual(rawNegations, polishedNegations)) {
+    warnings.push({
+      kind: "negation",
+      rawTokens: rawNegations,
+      polishedTokens: polishedNegations,
+      summary: "Verify negation",
+    });
+  }
+
+  const rawIdentifiers = extractIdentifiers(rawText);
+  if (rawIdentifiers.length > 0) {
+    const polishedIdentifiers = extractIdentifiers(refinedText);
+    const polishedWordCounts = new Map<string, number>();
+    const polishedWordMatches = normalizeApostrophes(refinedText).match(
+      /[A-Za-z0-9_]+/g,
+    );
+    if (polishedWordMatches) {
+      for (const token of polishedWordMatches) {
+        const lower = token.toLowerCase();
+        polishedWordCounts.set(lower, (polishedWordCounts.get(lower) ?? 0) + 1);
+      }
+    }
+
+    const rawCounts = new Map<string, number>();
+    const missingRaw: string[] = [];
+    for (const token of rawIdentifiers) {
+      const lower = token.toLowerCase();
+      const seen = (rawCounts.get(lower) ?? 0) + 1;
+      rawCounts.set(lower, seen);
+      if (seen > (polishedWordCounts.get(lower) ?? 0)) {
+        missingRaw.push(token);
+      }
+    }
+
+    if (missingRaw.length > 0) {
+      warnings.push({
+        kind: "identifier",
+        rawTokens: missingRaw,
+        polishedTokens: polishedIdentifiers,
+        summary: "Verify term",
+      });
+    }
+  }
+
+  return warnings;
+}

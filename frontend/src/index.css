@@ -460,22 +460,193 @@ textarea:focus-visible,
   font-size: 13.5px;
 }
 
-/* Recorder Bar */
+/* Recorder Bar & Persistent Centered 68px Dock */
 .recorder-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px));
   background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  border-top: 1px solid var(--border);
+  border-bottom: none;
   flex-shrink: 0;
-  flex-wrap: wrap;
+  width: 100%;
+  min-width: 0;
 }
 
 .recorder-bar.recording {
   background: var(--record-soft);
-  border-bottom-color: var(--record);
+  border-top-color: var(--record);
+}
+
+.recorder-bar.recording.paused {
+  background: var(--warn-bg);
+  border-top-color: var(--warn-border);
+}
+
+.recorder-workspace-dock {
+  position: relative;
+  z-index: 25;
+  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  box-shadow: 0 -4px 16px rgba(28, 29, 33, 0.06);
+}
+
+[data-theme="dark"] .recorder-workspace-dock {
+  box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.32);
+}
+
+.recorder-telemetry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.recorder-telemetry-meter {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 48px;
+}
+
+.recorder-part-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+}
+
+.recorder-dock-grid {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.recorder-dock-left {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+.recorder-dock-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.recorder-dock-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.record-btn-lg {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  border: 3px solid var(--border);
+  background: var(--surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-md);
+  transition: transform 120ms ease, border-color 140ms ease, opacity 120ms ease;
+}
+
+.record-btn-lg:hover:not(:disabled) {
+  border-color: var(--record);
+}
+
+.record-btn-lg:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.record-btn-lg:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.record-btn-lg.recording {
+  border-color: var(--record);
+}
+
+.record-btn-core {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--record);
+  display: block;
+  transition: transform 120ms ease;
+}
+
+.record-btn-stop-glyph {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  background: var(--record);
+  display: block;
+}
+
+.record-btn-secondary {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-sm);
+  transition: transform 120ms ease, background-color 120ms ease, opacity 120ms ease;
+}
+
+.record-btn-secondary:hover:not(:disabled) {
+  background: var(--surface-subtle);
+}
+
+.record-btn-secondary:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.record-btn-secondary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.recorder-rolling-btn {
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.recorder-engine-seg {
+  max-width: 100%;
+}
+
+.recorder-engine-seg button {
+  padding: 4px 6px;
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.recorder-state-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
 }
 
 .recorder-controls {
@@ -493,6 +664,11 @@ textarea:focus-visible,
   background: var(--record);
   display: inline-block;
   flex-shrink: 0;
+}
+
+.record-dot.paused {
+  background: var(--warn-ink);
+  animation: none;
 }
 
 .record-dot.pulsing {
@@ -750,6 +926,55 @@ textarea:focus-visible,
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 500;
+}
+
+.word-low-confidence {
+  text-decoration: underline dotted var(--warn-ink);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+}
+
+.entity-warn-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.entity-warn-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.35;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-border);
+  white-space: nowrap;
+}
+
+.entity-action-btn {
+  appearance: none;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.entity-action-btn:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
+  border-color: var(--accent);
 }
 
 .transcript-edit-textarea {
@@ -1354,9 +1579,13 @@ textarea:focus-visible,
   flex: 1 1 auto;
 }
 
-/* Desktop hides mobile back button */
+/* Desktop hides mobile back button and avoids duplicating active recording dock */
 @media (min-width: 900px) {
   .mobile-back-btn {
+    display: none;
+  }
+
+  .recorder-library-recording {
     display: none;
   }
 }
@@ -1516,5 +1745,23 @@ textarea:focus-visible,
   .audio-scrubber {
     min-width: 0;
     flex: 1 1 calc(100% - 165px);
+  }
+
+  .recorder-bar {
+    padding: 10px 10px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .recorder-dock-grid {
+    gap: 6px;
+  }
+
+  .recorder-engine-seg button {
+    padding: 4px 5px;
+    font-size: 10.5px;
+  }
+
+  .recorder-rolling-btn {
+    padding: 4px 8px;
+    font-size: 11px;
   }
 }

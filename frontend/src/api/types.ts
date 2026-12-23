@@ -25,6 +25,28 @@ export interface AppleFoundationStatus {
   reason: string;
 }
 
+export interface EarlybirdModelStatus {
+  available: boolean;
+  installed: boolean;
+  size_bytes: number;
+  message: string;
+}
+
+export interface ActiveRecordingState {
+  recording_id: string | null;
+  is_paused: boolean;
+  elapsed_ms: number;
+  part_index: number;
+  rolling_buffer_armed: boolean;
+  rolling_buffer_ms: number;
+}
+
+export interface PauseResumeResult {
+  id: string;
+  is_paused: boolean;
+  elapsed_ms: number;
+}
+
 export type RecordingStatus = "recording" | "transcribing" | "ready" | "error";
 
 export type TimingSource = "earlybird_stream" | "vad_interpolated";
@@ -54,6 +76,9 @@ export interface SettingsData {
   vad_max_segment_ms: number;
   live_transcription_enabled: boolean;
   auto_discard_audio: boolean;
+  auto_chunk_seconds?: number;
+  rolling_buffer_enabled?: boolean;
+  hybrid_uncertainty_routing?: boolean;
   local_llm_base_url: string;
   local_llm_model: string | null;
   smtp_host: string | null;
@@ -67,6 +92,7 @@ export interface SettingsData {
   polish_prompt_summary?: string;
   apple_speech_status?: AppleSpeechStatus;
   apple_foundation_status?: AppleFoundationStatus;
+  earlybird_status?: EarlybirdModelStatus;
 }
 
 export interface ModelOption {
@@ -109,6 +135,9 @@ export interface SettingsUpdate {
   agy_model?: string;
   live_transcription_enabled?: boolean;
   auto_discard_audio?: boolean;
+  auto_chunk_seconds?: number;
+  rolling_buffer_enabled?: boolean;
+  hybrid_uncertainty_routing?: boolean;
   local_llm_base_url?: string;
   local_llm_model?: string | null;
   smtp_host?: string | null;
@@ -299,7 +328,31 @@ export interface LivePartialWsEvent {
 }
 
 export type WsEvent =
-  | { type: "level"; rms: number; peak: number; elapsed_ms: number }
+  | {
+      type: "level";
+      rms: number;
+      peak: number;
+      elapsed_ms: number;
+      is_paused?: boolean;
+    }
+  | {
+      type: "pause_state";
+      is_paused: boolean;
+      elapsed_ms: number;
+      part_index?: number;
+    }
+  | {
+      type: "chunk_rolled";
+      completed_recording_id: string;
+      new_recording_id: string;
+      part_index: number;
+    }
+  | {
+      type: "state_sync";
+      elapsed_ms: number;
+      is_paused: boolean;
+      part_index: number;
+    }
   | { type: "status"; status: RecordingStatus; segments_total: number }
   | LivePartialWsEvent
   | {

@@ -1,7 +1,9 @@
 import type {
+  ActiveRecordingState,
   AppleSpeechStatus,
   AsrEngine,
   AudioDevice,
+  EarlybirdModelStatus,
   EmailExportRequest,
   EmailExportResponse,
   ExportVersion,
@@ -10,6 +12,7 @@ import type {
   GoogleModelsResponse,
   HealthData,
   OllamaModelsResponse,
+  PauseResumeResult,
   RecordingDetail,
   RecordingSummary,
   RefinementPromptResponse,
@@ -165,6 +168,17 @@ export const httpApi = {
     if (Object.prototype.hasOwnProperty.call(updates, "auto_discard_audio")) {
       payload.auto_discard_audio = updates.auto_discard_audio;
     }
+    if (Object.prototype.hasOwnProperty.call(updates, "auto_chunk_seconds")) {
+      payload.auto_chunk_seconds = updates.auto_chunk_seconds;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, "rolling_buffer_enabled")) {
+      payload.rolling_buffer_enabled = updates.rolling_buffer_enabled;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(updates, "hybrid_uncertainty_routing")
+    ) {
+      payload.hybrid_uncertainty_routing = updates.hybrid_uncertainty_routing;
+    }
     if (Object.prototype.hasOwnProperty.call(updates, "local_llm_base_url")) {
       payload.local_llm_base_url = updates.local_llm_base_url;
     }
@@ -242,6 +256,35 @@ export const httpApi = {
       `/api/recordings/${encodeURIComponent(id)}/stop`,
       { method: "POST" },
     );
+  },
+
+  pauseRecording(id: string): Promise<PauseResumeResult> {
+    return requestJson<PauseResumeResult>(
+      `/api/recordings/${encodeURIComponent(id)}/pause`,
+      { method: "POST" },
+    );
+  },
+
+  resumeRecording(id: string): Promise<PauseResumeResult> {
+    return requestJson<PauseResumeResult>(
+      `/api/recordings/${encodeURIComponent(id)}/resume`,
+      { method: "POST" },
+    );
+  },
+
+  async commitRollingBuffer(): Promise<RecordingDetail> {
+    throw new Error("Rolling buffer is available on iOS.");
+  },
+
+  async getActiveRecordingState(): Promise<ActiveRecordingState> {
+    return {
+      recording_id: null,
+      is_paused: false,
+      elapsed_ms: 0,
+      part_index: 0,
+      rolling_buffer_armed: false,
+      rolling_buffer_ms: 0,
+    };
   },
 
   importRecording(
@@ -352,6 +395,14 @@ export const httpApi = {
 
   async downloadSpeechModel(): Promise<AppleSpeechStatus> {
     throw new Error("Only available on iOS.");
+  },
+
+  async downloadEarlybirdModel(): Promise<EarlybirdModelStatus> {
+    throw new Error("Managed automatically on Windows.");
+  },
+
+  async deleteEarlybirdModel(): Promise<EarlybirdModelStatus> {
+    throw new Error("Managed automatically on Windows.");
   },
 
   sendExportEmail(

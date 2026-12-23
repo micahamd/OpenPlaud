@@ -4,7 +4,11 @@ import type {
   TranscriptSegment,
   TranscriptWord,
 } from "../api/types";
-import { computeWordDiff } from "../utils/diff";
+import {
+  analyzeSemanticEntityChanges,
+  computeWordDiff,
+  type EntityDiffWarning,
+} from "../utils/diff";
 import { formatDuration } from "../utils/format";
 
 export interface LiveSegment {
@@ -38,6 +42,8 @@ export interface TranscriptViewProps {
   onCancelEdit: () => void;
   onSwitchToDiff: () => void;
   onRevertToRaw: () => void;
+  onOpenSpectrogramAt?: (ms: number) => void;
+  onRestoreRawSegment?: (segId: string, rawText: string) => void;
   isSavingEdit: boolean;
 }
 
@@ -80,6 +86,8 @@ export function TranscriptView({
   onCancelEdit,
   onSwitchToDiff,
   onRevertToRaw,
+  onOpenSpectrogramAt,
+  onRestoreRawSegment,
   isSavingEdit,
 }: TranscriptViewProps) {
   const activeRevision = recording.active_revision;
@@ -180,6 +188,69 @@ export function TranscriptView({
     activeRevision !== null &&
     (activeRevision.retention_score < 0.85 ||
       activeRevision.flagged_segment_ids.length > 0);
+
+  const entityWarningsBySegment = useMemo(() => {
+    const map = new Map<string, EntityDiffWarning[]>();
+    if (!activeRevision) return map;
+    for (const seg of recording.segments) {
+      const refinedText = activeRevision.segment_map[seg.id] ?? seg.raw_text;
+      const warnings = analyzeSemanticEntityChanges(seg.raw_text, refinedText);
+      if (warnings.length > 0) {
+        map.set(seg.id, warnings);
+      }
+    }
+    return map;
+  }, [activeRevision, recording.segments]);
+
+  const canInspectSpectrogram = Boolean(
+    onOpenSpectrogramAt && (recording.has_spectrogram || recording.has_audio),
+  );
+
+  const renderEntityWarnings = (seg: TranscriptSegment) => {
+    const warnings = entityWarningsBySegment.get(seg.id);
+    if (!warnings || warnings.length === 0) return null;
+    return (
+      <div className="entity-warn-row">
+        {warnings.map((w, idx) => (
+          <span
+            key={`${seg.id}-ew-${w.kind}-${idx}`}
+            className="entity-warn-chip"
+            title={
+              w.rawTokens.length > 0 || w.polishedTokens.length > 0
+                ? `${w.summary}: raw [${w.rawTokens.join(", ") || "none"}] vs polished [${w.polishedTokens.join(", ") || "none"}]`
+                : w.summary
+            }
+          >
+            {w.summary}
+          </span>
+        ))}
+        {onRestoreRawSegment && (
+          <button
+            type="button"
+            className="entity-action-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRestoreRawSegment(seg.id, seg.raw_text);
+            }}
+          >
+            Restore Raw
+          </button>
+        )}
+        {canInspectSpectrogram && onOpenSpectrogramAt && (
+          <button
+            type="button"
+            className="entity-action-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenSpectrogramAt(seg.start_ms);
+            }}
+          >
+            Spectrogram
+          </button>
+        )}
+      </div>
+    );
+  };
 
   const handleSubmitEdit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -489,7 +560,7 @@ export function TranscriptView({
                     )}
                     {isFlagged && <span className="pill pill-warn">Flagged</span>}
                   </div>
-                  <p style={{ margin: 0 }}>
+                    <p style={{ margin: 0 }}>
                     {tokens.length === 0 ? (
                       <span style={{ color: "var(--muted)" }}>(empty)</span>
                     ) : (
@@ -507,6 +578,7 @@ export function TranscriptView({
                       ))
                     )}
                   </p>
+                  {renderEntityWarnings(seg)}
                 </div>
               );
             })}
@@ -556,6 +628,7 @@ export function TranscriptView({
                   {isFlagged && <span className="pill pill-warn">Flagged</span>}
                 </div>
                 <p style={{ margin: 0 }}>{text}</p>
+                {renderEntityWarnings(seg)}
               </div>
             );
           })}
@@ -596,11 +669,18 @@ export function TranscriptView({
                             wIdx < seg.words.length - 1 || sIdx < group.length - 1;
                           const hasNextWordGlobal =
                             globalIdx >= 0 && globalIdx < orderedWords.length - 1;
+                          const isLowConfidence =
+                            w.confidence > 0 && w.confidence < 0.7;
 
                           return (
                             <Fragment key={w.id}>
                               <span
-                                className={`transcript-word${hasAudio ? "" : " no-audio"}${isWordActive ? " active" : ""}`}
+                                className={`transcript-word${hasAudio ? "" : " no-audio"}${isWordActive ? " active" : ""}${isLowConfidence ? " word-low-confidence" : ""}`}
+                                title={
+                                  isLowConfidence
+                                    ? `${Math.round(w.confidence * 100)}% confidence`
+                                    : undefined
+                                }
                                 onClick={
                                   hasAudio ? () => onSeekAndPlay(w.start_ms) : undefined
                                 }

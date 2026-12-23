@@ -4,6 +4,7 @@ import type {
   AppleSpeechStatus,
   AsrEngine,
   AudioDevice,
+  EarlybirdModelStatus,
   GoogleAuthStatus,
   GoogleModelsResponse,
   OllamaModelsResponse,
@@ -69,6 +70,9 @@ function SettingsModalContent({
   const [isDownloadingSpeechModel, setIsDownloadingSpeechModel] = useState(false);
   const [speechStatusOverride, setSpeechStatusOverride] =
     useState<AppleSpeechStatus | null>(null);
+  const [isMutatingEarlybird, setIsMutatingEarlybird] = useState(false);
+  const [earlybirdStatusOverride, setEarlybirdStatusOverride] =
+    useState<EarlybirdModelStatus | null>(null);
   const [smtpPasswordInput, setSmtpPasswordInput] = useState("");
   const [isSavingSmtpPassword, setIsSavingSmtpPassword] = useState(false);
   const [localLlmBaseUrlDraft, setLocalLlmBaseUrlDraft] = useState<string | null>(
@@ -344,6 +348,78 @@ function SettingsModalContent({
     void applyUpdate({ auto_discard_audio: enabled });
   };
 
+  const handleAutoChunkChange = (rawValue: string) => {
+    if (!settings) return;
+    const seconds = Number(rawValue);
+    if (!Number.isFinite(seconds) || seconds < 0) return;
+    if ((settings.auto_chunk_seconds ?? 0) === seconds) return;
+    void applyUpdate({ auto_chunk_seconds: seconds });
+  };
+
+  const handleRollingBufferToggle = (enabled: boolean) => {
+    if (!settings || (settings.rolling_buffer_enabled ?? false) === enabled) return;
+    void applyUpdate({ rolling_buffer_enabled: enabled });
+  };
+
+  const handleHybridRoutingToggle = (enabled: boolean) => {
+    if (!settings || (settings.hybrid_uncertainty_routing ?? true) === enabled) return;
+    void applyUpdate({ hybrid_uncertainty_routing: enabled });
+  };
+
+  const handleDownloadEarlybirdModel = async () => {
+    if (isMutatingEarlybird) return;
+    setIsMutatingEarlybird(true);
+    setSaveMessage(null);
+    setErrorMessage(null);
+    try {
+      const status = await api.downloadEarlybirdModel();
+      setEarlybirdStatusOverride(status);
+      try {
+        await onUpdateSettings({});
+      } catch {
+        // Keep local status override visible if refresh fails.
+      }
+      setSaveMessage(
+        status.installed
+          ? "Earlybird-29M model installed."
+          : "Earlybird-29M status updated.",
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Failed to download Earlybird-29M model.",
+      );
+    } finally {
+      setIsMutatingEarlybird(false);
+    }
+  };
+
+  const handleDeleteEarlybirdModel = async () => {
+    if (isMutatingEarlybird) return;
+    setIsMutatingEarlybird(true);
+    setSaveMessage(null);
+    setErrorMessage(null);
+    try {
+      const status = await api.deleteEarlybirdModel();
+      setEarlybirdStatusOverride(status);
+      try {
+        await onUpdateSettings({});
+      } catch {
+        // Keep local status override visible if refresh fails.
+      }
+      setSaveMessage("Earlybird-29M model removed.");
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Failed to remove Earlybird-29M model.",
+      );
+    } finally {
+      setIsMutatingEarlybird(false);
+    }
+  };
+
   const handleDeviceChange = (rawValue: string) => {
     const nextDevice = rawValue === "" ? null : Number(rawValue);
     if (rawValue !== "" && !Number.isInteger(nextDevice)) return;
@@ -428,7 +504,12 @@ function SettingsModalContent({
 
   const effectiveSpeechStatus =
     speechStatusOverride ?? settings?.apple_speech_status ?? null;
+  const effectiveEarlybirdStatus =
+    earlybirdStatusOverride ?? settings?.earlybird_status ?? null;
   const foundationStatus = settings?.apple_foundation_status ?? null;
+  const autoChunkSeconds = settings?.auto_chunk_seconds ?? 0;
+  const rollingBufferEnabled = settings?.rolling_buffer_enabled ?? false;
+  const hybridUncertaintyRouting = settings?.hybrid_uncertainty_routing ?? true;
   const currentEngine: AsrEngine =
     settings?.default_asr_engine ?? (isIos ? "apple_speech" : "earlybird");
   const currentAgyModel = settings?.agy_model || DEFAULT_AGY_MODEL;
@@ -507,62 +588,210 @@ function SettingsModalContent({
           )}
 
           {isIos ? (
-            <div className="settings-subcard">
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  flexWrap: "wrap",
-                }}
-              >
-                <span className="field-label">
-                  Apple SpeechAnalyzer (On-Device Offline)
-                </span>
-                {effectiveSpeechStatus && (
-                  <span
-                    className={
-                      effectiveSpeechStatus.installed
-                        ? "pill pill-accent"
-                        : "pill pill-warn"
-                    }
-                  >
-                    {effectiveSpeechStatus.installed
-                      ? "Model Installed"
-                      : effectiveSpeechStatus.available
-                        ? "Model Not Installed"
-                        : "Unavailable"}
-                  </span>
-                )}
-              </div>
-              <span className="field-help">
-                {effectiveSpeechStatus?.message ||
-                  "Uses on-device Apple speech recognition to transcribe recordings offline."}
-              </span>
-              {effectiveSpeechStatus?.locale && (
-                <span
-                  className="field-help"
-                  style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}
+            <>
+              <div className="field-row">
+                <span className="field-label">Default Transcription Engine</span>
+                <div
+                  className="segmented"
+                  role="radiogroup"
+                  aria-label="Default transcription engine"
+                  style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr" }}
                 >
-                  Locale: {effectiveSpeechStatus.locale}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={currentEngine === "apple_speech"}
+                    className={currentEngine === "apple_speech" ? "active" : ""}
+                    disabled={!settings || isSaving}
+                    onClick={() => handleEngineSelect("apple_speech")}
+                  >
+                    Apple SpeechAnalyzer
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={currentEngine === "earlybird"}
+                    className={currentEngine === "earlybird" ? "active" : ""}
+                    disabled={!settings || isSaving}
+                    onClick={() => handleEngineSelect("earlybird")}
+                  >
+                    Earlybird-29M (17 MB)
+                  </button>
+                </div>
+                <span className="field-help">
+                  Switch between Apple on-device recognition and the compact Earlybird-29M CoreML model.
                 </span>
-              )}
-              <div>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={!settings || isDownloadingSpeechModel}
-                  onClick={() => {
-                    void handleDownloadSpeechModel();
+              </div>
+
+              <div className="settings-subcard">
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
                   }}
                 >
-                  {isDownloadingSpeechModel
-                    ? "Preparing..."
-                    : "Prepare / Download English Speech Model"}
-                </button>
+                  <span className="field-label">
+                    Apple SpeechAnalyzer (On-Device Offline)
+                  </span>
+                  {effectiveSpeechStatus && (
+                    <span
+                      className={
+                        effectiveSpeechStatus.installed
+                          ? "pill pill-accent"
+                          : "pill pill-warn"
+                      }
+                    >
+                      {effectiveSpeechStatus.installed
+                        ? "Model Installed"
+                        : effectiveSpeechStatus.available
+                          ? "Model Not Installed"
+                          : "Unavailable"}
+                    </span>
+                  )}
+                </div>
+                <span className="field-help">
+                  {effectiveSpeechStatus?.message ||
+                    "Uses on-device Apple speech recognition to transcribe recordings offline."}
+                </span>
+                {effectiveSpeechStatus?.locale && (
+                  <span
+                    className="field-help"
+                    style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}
+                  >
+                    Locale: {effectiveSpeechStatus.locale}
+                  </span>
+                )}
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!settings || isDownloadingSpeechModel}
+                    onClick={() => {
+                      void handleDownloadSpeechModel();
+                    }}
+                  >
+                    {isDownloadingSpeechModel
+                      ? "Preparing..."
+                      : "Prepare / Download English Speech Model"}
+                  </button>
+                </div>
               </div>
-            </div>
+
+              <div className="settings-subcard">
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span className="field-label">Earlybird-29M (On-Device)</span>
+                  {effectiveEarlybirdStatus && (
+                    <span
+                      className={
+                        effectiveEarlybirdStatus.installed
+                          ? "pill pill-accent"
+                          : "pill pill-warn"
+                      }
+                    >
+                      {effectiveEarlybirdStatus.installed
+                        ? "Installed"
+                        : effectiveEarlybirdStatus.available
+                          ? "Not Installed"
+                          : "Unavailable"}
+                    </span>
+                  )}
+                </div>
+                <span className="field-help">
+                  {effectiveEarlybirdStatus?.message ||
+                    "Compact 17 MB on-device ASR model with confidence scoring."}
+                </span>
+                {effectiveEarlybirdStatus &&
+                  effectiveEarlybirdStatus.size_bytes > 0 && (
+                    <span
+                      className="field-help"
+                      style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}
+                    >
+                      Size:{" "}
+                      {(
+                        effectiveEarlybirdStatus.size_bytes /
+                        (1024 * 1024)
+                      ).toFixed(1)}{" "}
+                      MB
+                    </span>
+                  )}
+                <div>
+                  {effectiveEarlybirdStatus?.installed ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!settings || isMutatingEarlybird}
+                      onClick={() => {
+                        void handleDeleteEarlybirdModel();
+                      }}
+                    >
+                      {isMutatingEarlybird ? "Removing..." : "Remove Model"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!settings || isMutatingEarlybird}
+                      onClick={() => {
+                        void handleDownloadEarlybirdModel();
+                      }}
+                    >
+                      {isMutatingEarlybird
+                        ? "Downloading..."
+                        : "Download Earlybird-29M (17 MB)"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">Hybrid Uncertainty Cross-Check</span>
+                <label
+                  htmlFor="settings-hybrid-routing"
+                  style={{
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: 8,
+                    cursor: !settings || isSaving ? "not-allowed" : "pointer",
+                    fontSize: 13,
+                    color: "var(--ink)",
+                  }}
+                >
+                  <input
+                    id="settings-hybrid-routing"
+                    type="checkbox"
+                    checked={hybridUncertaintyRouting}
+                    disabled={!settings || isSaving}
+                    style={{ marginTop: 3, accentColor: "var(--accent)" }}
+                    onChange={(e) => handleHybridRoutingToggle(e.target.checked)}
+                  />
+                  <span>Cross-check uncertain spans before discarding audio</span>
+                </label>
+                <span className="field-help">
+                  Automatically re-checks spans under 70% confidence with Apple SpeechAnalyzer before auto-discarding raw audio.
+                </span>
+              </div>
+
+              <div className="settings-subcard">
+                <span className="field-label">iPhone Action Button</span>
+                <span
+                  className="field-help"
+                  style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}
+                >
+                  Settings -&gt; Action Button -&gt; Shortcut -&gt; OpenPlaud -&gt; Toggle OpenPlaud Recording
+                </span>
+              </div>
+            </>
           ) : (
             <div className="field-row">
               <span className="field-label">Default Transcription Engine</span>
@@ -1075,6 +1304,55 @@ function SettingsModalContent({
                 {isSavingSmtp ? "Saving..." : "Save Email Settings"}
               </button>
             </div>
+          </div>
+
+          <div className="field-row">
+            <label htmlFor="settings-auto-chunk" className="field-label">
+              Continuous Recording Auto-Split
+            </label>
+            <select
+              id="settings-auto-chunk"
+              className="select-input"
+              value={String(autoChunkSeconds)}
+              disabled={!settings || isSaving}
+              onChange={(e) => handleAutoChunkChange(e.target.value)}
+            >
+              <option value="0">Off</option>
+              <option value="300">5 minutes</option>
+              <option value="480">8 minutes (Recommended)</option>
+              <option value="600">10 minutes</option>
+            </select>
+            <span className="field-help">
+              Automatically saves completed parts and continues recording seamlessly during long sessions.
+            </span>
+          </div>
+
+          <div className="field-row">
+            <span className="field-label">Rolling 30-Second Privacy Buffer</span>
+            <label
+              htmlFor="settings-rolling-buffer"
+              style={{
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 8,
+                cursor: !settings || isSaving ? "not-allowed" : "pointer",
+                fontSize: 13,
+                color: "var(--ink)",
+              }}
+            >
+              <input
+                id="settings-rolling-buffer"
+                type="checkbox"
+                checked={rollingBufferEnabled}
+                disabled={!settings || isSaving}
+                style={{ marginTop: 3, accentColor: "var(--accent)" }}
+                onChange={(e) => handleRollingBufferToggle(e.target.checked)}
+              />
+              <span>Keep last 30 seconds ready in memory</span>
+            </label>
+            <span className="field-help">
+              Audio stays strictly in volatile RAM and is continuously overwritten until you tap Save 30s.
+            </span>
           </div>
 
           <div className="field-row">

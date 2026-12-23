@@ -458,7 +458,7 @@ export function LibraryView({
           </button>
         </div>
       ) : (
-        <RecorderBar {...recorderProps} />
+        <RecorderBar {...recorderProps} variant="library" />
       )}
     </aside>
   );

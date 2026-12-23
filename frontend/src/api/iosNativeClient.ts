@@ -5,9 +5,11 @@ import {
 } from "@capacitor/core";
 import type { httpApi } from "./httpClient";
 import type {
+  ActiveRecordingState,
   AppleSpeechStatus,
   AsrEngine,
   AudioDevice,
+  EarlybirdModelStatus,
   EmailExportRequest,
   EmailExportResponse,
   ExportVersion,
@@ -16,6 +18,7 @@ import type {
   GoogleModelsResponse,
   HealthData,
   OllamaModelsResponse,
+  PauseResumeResult,
   RecordingDetail,
   RecordingSummary,
   RefinementPromptResponse,
@@ -60,6 +63,25 @@ interface OpenPlaudNativeBridge {
     device_index?: number | null;
   }): Promise<RecordingDetail>;
   stopRecording(params: { id: string }): Promise<RecordingDetail>;
+  pauseRecording(params: { id: string }): Promise<{
+    id?: string;
+    recording_id?: string;
+    is_paused: boolean;
+    elapsed_ms: number;
+    part_index?: number;
+  }>;
+  resumeRecording(params: { id: string }): Promise<{
+    id?: string;
+    recording_id?: string;
+    is_paused: boolean;
+    elapsed_ms: number;
+    part_index?: number;
+  }>;
+  commitRollingBuffer(params?: {
+    title?: string;
+    engine?: AsrEngine;
+  }): Promise<RecordingDetail>;
+  getActiveRecordingState(): Promise<ActiveRecordingState>;
   importRecording(params: {
     filename: string;
     mime_type: string;
@@ -93,6 +115,8 @@ interface OpenPlaudNativeBridge {
     include_timestamps: boolean;
   }): Promise<{ shared: boolean }>;
   downloadSpeechModel(): Promise<AppleSpeechStatus>;
+  downloadEarlybirdModel(): Promise<EarlybirdModelStatus>;
+  deleteEarlybirdModel(): Promise<EarlybirdModelStatus>;
   sendExportEmail(
     params: { id: string } & EmailExportRequest,
   ): Promise<EmailExportResponse>;
@@ -196,6 +220,17 @@ export const iosNativeApi: typeof httpApi = {
     if (Object.prototype.hasOwnProperty.call(updates, "auto_discard_audio")) {
       payload.auto_discard_audio = updates.auto_discard_audio;
     }
+    if (Object.prototype.hasOwnProperty.call(updates, "auto_chunk_seconds")) {
+      payload.auto_chunk_seconds = updates.auto_chunk_seconds;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, "rolling_buffer_enabled")) {
+      payload.rolling_buffer_enabled = updates.rolling_buffer_enabled;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(updates, "hybrid_uncertainty_routing")
+    ) {
+      payload.hybrid_uncertainty_routing = updates.hybrid_uncertainty_routing;
+    }
     if (Object.prototype.hasOwnProperty.call(updates, "local_llm_base_url")) {
       payload.local_llm_base_url = updates.local_llm_base_url;
     }
@@ -264,6 +299,32 @@ export const iosNativeApi: typeof httpApi = {
 
   async stopRecording(id: string): Promise<RecordingDetail> {
     return cacheRecordingAudio(await native.stopRecording({ id }));
+  },
+
+  async pauseRecording(id: string): Promise<PauseResumeResult> {
+    const res = await native.pauseRecording({ id });
+    return {
+      id: res.id ?? res.recording_id ?? id,
+      is_paused: res.is_paused,
+      elapsed_ms: res.elapsed_ms,
+    };
+  },
+
+  async resumeRecording(id: string): Promise<PauseResumeResult> {
+    const res = await native.resumeRecording({ id });
+    return {
+      id: res.id ?? res.recording_id ?? id,
+      is_paused: res.is_paused,
+      elapsed_ms: res.elapsed_ms,
+    };
+  },
+
+  async commitRollingBuffer(): Promise<RecordingDetail> {
+    return cacheRecordingAudio(await native.commitRollingBuffer({}));
+  },
+
+  getActiveRecordingState(): Promise<ActiveRecordingState> {
+    return native.getActiveRecordingState();
   },
 
   async importRecording(
@@ -366,6 +427,14 @@ export const iosNativeApi: typeof httpApi = {
 
   downloadSpeechModel(): Promise<AppleSpeechStatus> {
     return native.downloadSpeechModel();
+  },
+
+  downloadEarlybirdModel(): Promise<EarlybirdModelStatus> {
+    return native.downloadEarlybirdModel();
+  },
+
+  deleteEarlybirdModel(): Promise<EarlybirdModelStatus> {
+    return native.deleteEarlybirdModel();
   },
 
   sendExportEmail(

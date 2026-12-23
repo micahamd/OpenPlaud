@@ -22,6 +22,7 @@ import { AudioPlayerBar } from "./components/AudioPlayerBar";
 import { CleanupButton } from "./components/CleanupButton";
 import { ExportModal } from "./components/ExportModal";
 import { LibraryView } from "./components/LibraryView";
+import { RecorderBar, type RecorderBarProps } from "./components/RecorderBar";
 import { SettingsModal } from "./components/SettingsModal";
 import { SpectrogramEditor } from "./components/SpectrogramEditor";
 import { StitchModal, type StitchPayload } from "./components/StitchModal";
@@ -120,6 +121,9 @@ function App() {
     isIosNative() ? "apple_speech" : "earlybird",
   );
   const [activeRecordingId, setActiveRecordingId] = useState<string | null>(null);
+  const [isPaused, setIsPaused] = useState(false);
+  const [recordingPartIndex, setRecordingPartIndex] = useState(1);
+  const [rollingBufferMs, setRollingBufferMs] = useState(0);
   const [isRecorderBusy, setIsRecorderBusy] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -159,6 +163,7 @@ function App() {
   const listRequestSeqRef = useRef(0);
   const wsCloseRef = useRef<(() => void) | null>(null);
   const wsRecordingIdRef = useRef<string | null>(null);
+  const openRecordingWsRef = useRef<((recordingId: string) => void) | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const pollRecordingIdRef = useRef<string | null>(null);
   const pollAttemptsRef = useRef(0);
@@ -415,6 +420,8 @@ function App() {
       }
       if (activeRecordingIdRef.current === recordingId) {
         setActiveRecordingId(null);
+        setIsPaused(false);
+        setRecordingPartIndex(1);
         setElapsedMs(0);
         setLevelRms(0);
       }
@@ -496,7 +503,45 @@ function App() {
               if (activeRecordingIdRef.current === recordingId) {
                 setElapsedMs(ev.elapsed_ms);
                 setLevelRms(ev.rms);
+                if (ev.is_paused !== undefined) {
+                  setIsPaused(ev.is_paused);
+                }
               }
+              break;
+            }
+            case "pause_state": {
+              if (activeRecordingIdRef.current === recordingId) {
+                setIsPaused(ev.is_paused);
+                setElapsedMs(ev.elapsed_ms);
+                if (ev.part_index !== undefined && ev.part_index > 0) {
+                  setRecordingPartIndex(ev.part_index);
+                }
+              }
+              break;
+            }
+            case "state_sync": {
+              if (activeRecordingIdRef.current === recordingId) {
+                setElapsedMs(ev.elapsed_ms);
+                setIsPaused(ev.is_paused);
+                setRecordingPartIndex(Math.max(1, ev.part_index || 1));
+              }
+              break;
+            }
+            case "chunk_rolled": {
+              const nextId = ev.new_recording_id;
+              const nextPart = Math.max(1, ev.part_index || 1);
+              const prevPart = Math.max(1, nextPart - 1);
+              setActiveRecordingId(nextId);
+              activeRecordingIdRef.current = nextId;
+              setSelectedId(nextId);
+              selectedIdRef.current = nextId;
+              setRecordingPartIndex(nextPart);
+              setLiveSegments([]);
+              setLivePartial(null);
+              openRecordingWsRef.current?.(nextId);
+              void refreshList();
+              void fetchRecordingDetail(nextId, { preserveViewMode: false });
+              showToast(`Saved Part ${prevPart} — recording continues.`, "info");
               break;
             }
             case "status": {
@@ -564,13 +609,100 @@ function App() {
 
       wsCloseRef.current = cleanup;
     },
-    [closeWs, handleTerminalRecordingEvent, refreshList, startFallbackPoll],
+    [
+      closeWs,
+      fetchRecordingDetail,
+      handleTerminalRecordingEvent,
+      refreshList,
+      showToast,
+      startFallbackPoll,
+    ],
   );
+
+  useEffect(() => {
+    openRecordingWsRef.current = openRecordingWs;
+  }, [openRecordingWs]);
+
+  const syncActiveRecordingState = useCallback(
+    async (opts?: { navigateToNote?: boolean }) => {
+      try {
+        const state = await api.getActiveRecordingState();
+        if (!mountedRef.current) return;
+        setRollingBufferMs(state.rolling_buffer_ms ?? 0);
+        if (state.recording_id) {
+          const recId = state.recording_id;
+          setActiveRecordingId(recId);
+          activeRecordingIdRef.current = recId;
+          setIsPaused(state.is_paused);
+          setElapsedMs(state.elapsed_ms);
+          setRecordingPartIndex(Math.max(1, state.part_index || 1));
+          if (opts?.navigateToNote !== false) {
+            setSelectedId(recId);
+            selectedIdRef.current = recId;
+            setMobileView("note");
+          }
+          if (wsRecordingIdRef.current !== recId) {
+            openRecordingWs(recId);
+          }
+          await fetchRecordingDetail(recId, { preserveViewMode: true });
+        } else if (activeRecordingIdRef.current !== null) {
+          setActiveRecordingId(null);
+          activeRecordingIdRef.current = null;
+          setIsPaused(false);
+          setElapsedMs(0);
+          setLevelRms(0);
+          setRecordingPartIndex(1);
+        }
+        await refreshList();
+      } catch {
+        // Ignore transient native sync errors.
+      }
+    },
+    [fetchRecordingDetail, openRecordingWs, refreshList],
+  );
+
+  // Sync active recording state on cold launch (e.g., iPhone Action Button)
+  useEffect(() => {
+    if (!isIos) return;
+    let active = true;
+    void api
+      .getActiveRecordingState()
+      .then((state) => {
+        if (!active || !mountedRef.current) return;
+        setRollingBufferMs(state.rolling_buffer_ms ?? 0);
+        if (state.recording_id) {
+          const recId = state.recording_id;
+          setActiveRecordingId(recId);
+          activeRecordingIdRef.current = recId;
+          setIsPaused(state.is_paused);
+          setElapsedMs(state.elapsed_ms);
+          setRecordingPartIndex(Math.max(1, state.part_index || 1));
+          setSelectedId(recId);
+          selectedIdRef.current = recId;
+          setMobileView("note");
+          if (wsRecordingIdRef.current !== recId) {
+            openRecordingWs(recId);
+          }
+          void fetchRecordingDetail(recId, { preserveViewMode: true });
+          void refreshList();
+        }
+      })
+      .catch(() => {
+        // Ignore transient native sync errors.
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchRecordingDetail, isIos, openRecordingWs, refreshList]);
 
   // Global recording status WebSocket
   useEffect(() => {
     const cleanup = api.connectGlobalEventsWs((ev) => {
       if (!mountedRef.current) return;
+      if (ev.status === "intent_toggled") {
+        void syncActiveRecordingState({ navigateToNote: true });
+        return;
+      }
       void refreshList();
       if (ev.recording_id !== selectedIdRef.current) return;
 
@@ -584,6 +716,8 @@ function App() {
         }
         if (activeRecordingIdRef.current === ev.recording_id) {
           setActiveRecordingId(null);
+          setIsPaused(false);
+          setRecordingPartIndex(1);
           setElapsedMs(0);
           setLevelRms(0);
         }
@@ -620,6 +754,7 @@ function App() {
     fetchRecordingDetail,
     handleTerminalRecordingEvent,
     refreshList,
+    syncActiveRecordingState,
   ]);
 
   // Select recording from library
@@ -687,11 +822,15 @@ function App() {
     setLivePartial(null);
     setElapsedMs(0);
     setLevelRms(0);
+    setIsPaused(false);
+    setRecordingPartIndex(1);
 
     try {
       const rec = await api.startRecording({ engine });
       if (!mountedRef.current) return;
       setActiveRecordingId(rec.id);
+      setIsPaused(false);
+      setRecordingPartIndex(1);
       setSelectedId(rec.id);
       applySelectedDetail(rec, { preserveViewMode: false, resetPlayback: true });
       setMobileView("note");
@@ -723,6 +862,8 @@ function App() {
       const updated = await api.stopRecording(recId);
       if (!mountedRef.current) return;
       setActiveRecordingId(null);
+      setIsPaused(false);
+      setRecordingPartIndex(1);
       setLevelRms(0);
       setElapsedMs(0);
       setLivePartial(null);
@@ -762,6 +903,108 @@ function App() {
     startFallbackPoll,
     showToast,
   ]);
+
+  const handlePauseRecording = useCallback(async () => {
+    const recId = activeRecordingIdRef.current;
+    if (!recId || isRecorderBusy) return;
+    setIsRecorderBusy(true);
+    try {
+      const res = await api.pauseRecording(recId);
+      if (!mountedRef.current) return;
+      setIsPaused(res.is_paused);
+      setElapsedMs(res.elapsed_ms);
+      setLevelRms(0);
+    } catch (err) {
+      showToast(errorMessage(err, "Failed to pause recording."), "error");
+    } finally {
+      if (mountedRef.current) {
+        setIsRecorderBusy(false);
+      }
+    }
+  }, [isRecorderBusy, showToast]);
+
+  const handleResumeRecording = useCallback(async () => {
+    const recId = activeRecordingIdRef.current;
+    if (!recId || isRecorderBusy) return;
+    setIsRecorderBusy(true);
+    try {
+      const res = await api.resumeRecording(recId);
+      if (!mountedRef.current) return;
+      setIsPaused(res.is_paused);
+      setElapsedMs(res.elapsed_ms);
+    } catch (err) {
+      showToast(errorMessage(err, "Failed to resume recording."), "error");
+    } finally {
+      if (mountedRef.current) {
+        setIsRecorderBusy(false);
+      }
+    }
+  }, [isRecorderBusy, showToast]);
+
+  const handleCommitRollingBuffer = useCallback(async () => {
+    if (isRecorderBusy || activeRecordingIdRef.current) return;
+    cancelPreview();
+    setIsRecorderBusy(true);
+    setMoreMenuOpen(false);
+    setIsEditing(false);
+    setSplitMode(false);
+    setLiveSegments([]);
+    setLivePartial(null);
+    try {
+      const rec = await api.commitRollingBuffer();
+      if (!mountedRef.current) return;
+      setSelectedId(rec.id);
+      applySelectedDetail(rec, { preserveViewMode: false, resetPlayback: true });
+      setMobileView("note");
+      setRollingBufferMs(0);
+      await refreshList();
+      if (rec.status === "transcribing" || rec.status === "recording") {
+        openRecordingWs(rec.id);
+        if (rec.status === "transcribing") {
+          startFallbackPoll(rec.id);
+        }
+      }
+      showToast("Saved last 30 seconds.", "success");
+    } catch (err) {
+      showToast(errorMessage(err, "Failed to save rolling buffer."), "error");
+    } finally {
+      if (mountedRef.current) {
+        setIsRecorderBusy(false);
+      }
+    }
+  }, [
+    applySelectedDetail,
+    cancelPreview,
+    isRecorderBusy,
+    openRecordingWs,
+    refreshList,
+    showToast,
+    startFallbackPoll,
+  ]);
+
+  const handleRestoreRawSegment = useCallback(
+    async (segId: string, rawText: string) => {
+      const rec = selectedRecording;
+      if (!rec || isSavingEdit) return;
+      setIsSavingEdit(true);
+      try {
+        const updated = await api.manualEdit(rec.id, { [segId]: rawText });
+        if (!mountedRef.current) return;
+        if (selectedIdRef.current === rec.id) {
+          setSelectedRecording(updated);
+        }
+        await refreshList();
+        showToast("Restored raw text for segment.", "info");
+      } catch (err) {
+        showToast(errorMessage(err, "Failed to restore raw segment."), "error");
+      } finally {
+        if (mountedRef.current) {
+          setIsSavingEdit(false);
+        }
+      }
+    },
+    [isSavingEdit, refreshList, selectedRecording, showToast],
+  );
 
   // File import
   const handleImportFile = useCallback(
@@ -880,6 +1123,22 @@ function App() {
       }
     },
     [cancelPreview, selectedRecording],
+  );
+
+  const handleOpenSpectrogramAt = useCallback(
+    (ms: number) => {
+      const rec = selectedRecording;
+      if (!rec || (!rec.has_audio && !rec.has_spectrogram)) return;
+      cancelPreview();
+      setIsEditing(false);
+      setSplitMode(true);
+      const clamped = clampSplitMs(ms, rec.total_duration_ms);
+      setSplitMs(clamped);
+      if (rec.has_audio) {
+        handleSeekMs(ms);
+      }
+    },
+    [cancelPreview, handleSeekMs, selectedRecording],
   );
 
   const handleCycleRate = useCallback(() => {
@@ -1218,6 +1477,8 @@ function App() {
       const wasActive = activeRecordingIdRef.current === id;
       if (wasActive) {
         setActiveRecordingId(null);
+        setIsPaused(false);
+        setRecordingPartIndex(1);
         setElapsedMs(0);
         setLevelRms(0);
       }
@@ -1449,6 +1710,34 @@ function App() {
     selectedRecording.status === "ready" &&
     (selectedRecording.has_audio || selectedRecording.has_spectrogram);
 
+  const recorderProps: RecorderBarProps = {
+    isRecording: activeRecordingId !== null,
+    isBusy: isRecorderBusy,
+    engine,
+    elapsedMs,
+    levelRms,
+    isPaused,
+    partIndex: recordingPartIndex,
+    rollingBufferEnabled: settings?.rolling_buffer_enabled ?? false,
+    rollingBufferMs,
+    onEngineChange: setEngine,
+    onStart: () => {
+      void handleStartRecording();
+    },
+    onStop: () => {
+      void handleStopRecording();
+    },
+    onPause: () => {
+      void handlePauseRecording();
+    },
+    onResume: () => {
+      void handleResumeRecording();
+    },
+    onCommitRollingBuffer: () => {
+      void handleCommitRollingBuffer();
+    },
+  };
+
   return (
     <div className="app-shell" data-mobile-view={mobileView}>
       <LibraryView
@@ -1478,20 +1767,7 @@ function App() {
           void handleRefreshStates();
         }}
         isLoadingList={isLoadingList}
-        recorderProps={{
-          isRecording: activeRecordingId !== null,
-          isBusy: isRecorderBusy,
-          engine,
-          elapsedMs,
-          levelRms,
-          onEngineChange: setEngine,
-          onStart: () => {
-            void handleStartRecording();
-          },
-          onStop: () => {
-            void handleStopRecording();
-          },
-        }}
+        recorderProps={recorderProps}
       />
 
       <main className="workspace-pane" aria-label="Note workspace">
@@ -1838,6 +2114,10 @@ function App() {
                 onRevertToRaw={() => {
                   void handleRevertToRaw();
                 }}
+                onOpenSpectrogramAt={handleOpenSpectrogramAt}
+                onRestoreRawSegment={(segId, rawText) => {
+                  void handleRestoreRawSegment(segId, rawText);
+                }}
                 isSavingEdit={isSavingEdit}
               />
             </div>
@@ -1853,6 +2133,10 @@ function App() {
               />
             )}
           </>
+        )}
+
+        {activeRecordingId !== null && (
+          <RecorderBar {...recorderProps} variant="workspace-dock" />
         )}
       </main>
 
