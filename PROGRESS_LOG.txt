@@ -19,6 +19,7 @@ Phase 0: Environment, Fixtures, and Verification Setup - VERIFIED
 Phase 1: Core Backend, Storage, Audio Capture, and Dual ASR - VERIFIED
 Phase 2: Frontend Workspace, Editing, Split, and Smart Stitching - VERIFIED
 Phase 3: Polish with AI and Refinement Revisions - VERIFIED
+Phase 3.5: Polish Prompt, Model Discovery, Delete, Split Naming, and Concurrency - VERIFIED
 Phase 4: Export Workflows - PENDING
 Phase 5: iPhone and Cross-Platform Migration - PENDING
 
@@ -80,3 +81,23 @@ CHRONOLOGICAL LOG
     - Primary Workflow Note (Earlybird-29M): clicking bottom-right Polish with AI returned HTTP 200 (approx 13-14 s), toast "Polished with Google.", Polished view added clean commas and terminal period with zero omitted content, Diff highlighted exact punctuation additions, Raw preserved unmodified transcript, 0 console errors, 0 HTTP >= 400 errors.
   Minor Cosmetic Note (optional future polish): Back chevron renders on desktop viewport next to title; 2 pre-existing oxlint warnings in TranscriptView.tsx and SpectrogramEditor.tsx.
   Phase 3 Cross-Check: All Phase 3 acceptance criteria are VERIFIED.
+2026-12-23T13:07:16+12:00 - Phase 3.5 completed (VERIFIED). Polish prompt viewer, filler word removal stopwords, Google and Ollama model discovery with refresh, immediate one-click delete with orphan file pruning, sequential split_# naming, VAD locking, bounded concurrency pools, global WS /ws/events live sync, desktop back chevron fix, zero-warning lint cleanup, and full verification completed.
+  Git Checkpoints: 625c639 (Slice 3.5A backend prompt, filler stopwords, model discovery, VAD lock, bounded worker pools, orphan file pruning, sequential split_# naming, global WS /ws/events) and e3fb026 (Slices 3.5B and 3.5C frontend quick-delete x, model dropdowns with refresh, prompt viewers, global live status sync, desktop back chevron fix, 0-warning lint cleanup, and Phase 3.5 test suite).
+  Frontend Verification: npx tsc -p tsconfig.app.json --noEmit exit 0; npx oxlint src/ 0 warnings and 0 errors across all 14 files; npm run build exit 0 (140 ms, index-Rj7TFdgx.css 18.25 kB, index-9I19UDQJ.js 297.44 kB).
+  Backend Full Test Suite: pytest -v -s passed 24/24 in 259.62 s (0 failures, 0 skipped, 2 upstream silero_vad DeprecationWarnings):
+    - Sequential chained split_1/split_2/split_3/split_4 naming PASSED
+    - Delete orphan .wav and .spec cleanup PASSED
+    - Model discovery: Google returned 23 models via agy models (default gemini-helium-low); Ollama returned 3 models via http://127.0.0.1:11434/api/tags (nemotron-3.5-bolt:e4b, translategemma:latest, nomic-embed-text:latest)
+    - Filler word removal retention guardrail PASSED (score 1.0, flagged [])
+    - Parallel back-to-back transcription queue PASSED (2 async Earlybird imports completed cleanly with 3 segments each, zero VAD corruption)
+    - Real Google agy filler polish: model=gemini-helium-low, latency_s=13.38, retention=1.0000, flagged=[], all fillers removed
+    - Real Local Ollama filler polish: model=nemotron-3.5-bolt:e4b, latency_s=117.66 (cold VRAM load), retention=1.0000, flagged=[], all fillers removed
+  Live Browser Verification on http://127.0.0.1:8765 (isolated temp DATA_DIR cleaned up afterward):
+    - Desktop Back chevron hidden: PASS
+    - Hardcoded 3-line prompt ? popover beside Polish with AI + Escape close: PASS
+    - Settings Google + Ollama dropdowns, Refresh buttons (HTTP 200), read-only prompt card, Ollama running badge: PASS
+    - Live Ollama nemotron-3.5-bolt:e4b Polish with AI button (HTTP 200, toast "Polished with Ollama.", Polished/Diff/Raw toggles): PASS
+    - Sequential split_1 / split_2 naming on split: PASS
+    - Immediate one-click x delete on split_2 (HTTP 200, zero confirmation dialog, toast "Deleted recording."): PASS
+    - Console errors: 0; HTTP >= 400 requests: 0.
+  Phase 3.5 Cross-Check: All Phase 3.5 acceptance criteria are VERIFIED.
