@@ -85,6 +85,67 @@ def _parse_models_output(stdout: str) -> list[str]:
     return models
 
 
+def list_google_models(agy_executable: str | None = None) -> dict[str, Any]:
+    """List available Google Antigravity CLI (`agy`) models as {id, label} entries."""
+    fallback_entry = {"id": "gemini-helium-low", "label": "Gemini Helium (Low)"}
+    agy_path = resolve_agy_executable(agy_executable)
+    if agy_path is None:
+        return {
+            "available": False,
+            "models": [],
+            "default_model": DEFAULT_AGY_MODEL,
+            "error": "agy executable not found",
+        }
+
+    try:
+        proc = subprocess.run(
+            [agy_path, "models"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {
+            "available": False,
+            "models": [fallback_entry],
+            "default_model": DEFAULT_AGY_MODEL,
+            "error": str(exc),
+        }
+
+    if proc.returncode != 0:
+        err_text = (proc.stderr or proc.stdout or "").strip()[:300] or f"exit code {proc.returncode}"
+        return {
+            "available": False,
+            "models": [fallback_entry],
+            "default_model": DEFAULT_AGY_MODEL,
+            "error": err_text,
+        }
+
+    models: list[dict[str, str]] = []
+    for raw_line in proc.stdout.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.lower().startswith("fetching "):
+            continue
+        if "\t" in stripped:
+            slug, label = stripped.split("\t", 1)
+            slug = slug.strip()
+            label = label.strip() or slug
+            if slug:
+                models.append({"id": slug, "label": label})
+
+    if not models:
+        models = [fallback_entry]
+
+    return {
+        "available": True,
+        "models": models,
+        "default_model": DEFAULT_AGY_MODEL,
+        "error": None,
+    }
+
+
 def _parse_usage_summary(stdout: str) -> str:
     entries: list[str] = []
     gemini_entries: list[str] = []

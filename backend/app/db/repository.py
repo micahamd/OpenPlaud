@@ -699,6 +699,83 @@ class RecordingRepository:
             )
             return cursor.rowcount > 0
 
+    def delete_recording_and_prune_orphan_assets(
+        self, recording_id: str
+    ) -> tuple[bool, list[dict[str, Any]]]:
+        """Delete a recording and remove any audio_assets no longer referenced anywhere."""
+        with self._connect() as conn:
+            rec_row = conn.execute(
+                "SELECT id, active_audio_asset_id FROM recordings WHERE id = ?",
+                (recording_id,),
+            ).fetchone()
+            if rec_row is None:
+                return False, []
+
+            candidate_ids: set[str] = set()
+            if rec_row["active_audio_asset_id"]:
+                candidate_ids.add(str(rec_row["active_audio_asset_id"]))
+
+            clip_rows = conn.execute(
+                "SELECT source_asset_id FROM recording_clips WHERE recording_id = ?",
+                (recording_id,),
+            ).fetchall()
+            for crow in clip_rows:
+                if crow["source_asset_id"]:
+                    candidate_ids.add(str(crow["source_asset_id"]))
+
+            conn.execute(
+                "DELETE FROM recordings_fts WHERE recording_id = ?",
+                (recording_id,),
+            )
+            conn.execute(
+                "DELETE FROM recordings WHERE id = ?",
+                (recording_id,),
+            )
+
+            orphaned_assets: list[dict[str, Any]] = []
+            for asset_id in sorted(candidate_ids):
+                rec_refs = conn.execute(
+                    "SELECT COUNT(*) FROM recordings WHERE active_audio_asset_id = ?",
+                    (asset_id,),
+                ).fetchone()[0]
+                clip_refs = conn.execute(
+                    "SELECT COUNT(*) FROM recording_clips WHERE source_asset_id = ?",
+                    (asset_id,),
+                ).fetchone()[0]
+                if rec_refs == 0 and clip_refs == 0:
+                    asset_row = conn.execute(
+                        "SELECT id, file_path FROM audio_assets WHERE id = ?",
+                        (asset_id,),
+                    ).fetchone()
+                    if asset_row is not None:
+                        orphaned_assets.append(
+                            {
+                                "id": str(asset_row["id"]),
+                                "file_path": str(asset_row["file_path"]),
+                            }
+                        )
+                        conn.execute(
+                            "DELETE FROM audio_assets WHERE id = ?",
+                            (asset_id,),
+                        )
+
+            return True, orphaned_assets
+
+    def get_next_split_index(self, base_title: str) -> int:
+        """Return next sequential split index for titles matching `split_<N>: <base_title>`."""
+        target = base_title.strip().lower()
+        max_n = 0
+        with self._connect() as conn:
+            rows = conn.execute("SELECT title FROM recordings").fetchall()
+        for row in rows:
+            title = str(row["title"] or "").strip()
+            match = re.match(r"^split_(\d+):\s*(.+)$", title, flags=re.IGNORECASE)
+            if match and match.group(2).strip().lower() == target:
+                idx = int(match.group(1))
+                if idx > max_n:
+                    max_n = idx
+        return max_n + 1
+
     def create_revision_atomic(
         self,
         recording_id: str,

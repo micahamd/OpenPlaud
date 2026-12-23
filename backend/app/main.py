@@ -28,9 +28,12 @@ from backend.app.db.repository import _UNSET
 from backend.app.schemas import (
     DevicesResponse,
     GoogleAuthStatusResponse,
+    GoogleModelsResponse,
     HealthResponse,
     ManualEditRequest,
+    OllamaModelsResponse,
     RecordingsListResponse,
+    RefinementPromptResponse,
     RefineRequest,
     RetranscribeRequest,
     SettingsResponse,
@@ -63,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         service.settings.ensure_dirs()
         service.repo.init_db()
         yield
+        service.shutdown()
 
     application = FastAPI(title="OpenPlaud API", version="0.1.0", lifespan=lifespan)
     application.state.service = service
@@ -106,6 +110,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.get("/api/auth/google/status", response_model=GoogleAuthStatusResponse)
     def google_auth_status() -> dict[str, Any]:
         return service.get_google_auth_status()
+
+    @application.get("/api/models/google", response_model=GoogleModelsResponse)
+    def list_google_models_endpoint() -> dict[str, Any]:
+        return service.get_google_models()
+
+    @application.get("/api/models/ollama", response_model=OllamaModelsResponse)
+    def list_ollama_models_endpoint() -> dict[str, Any]:
+        return service.get_ollama_models()
+
+    @application.get("/api/refinement/prompt", response_model=RefinementPromptResponse)
+    def get_refinement_prompt_endpoint() -> dict[str, Any]:
+        return service.get_refinement_prompt()
 
     @application.post("/api/recordings/start")
     def start_recording(body: StartRecordingRequest | None = None) -> dict[str, Any]:
@@ -305,6 +321,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         except Exception as exc:
             raise _handle_service_error(exc) from exc
+
+    @application.websocket("/ws/events")
+    async def global_events_ws(websocket: WebSocket) -> None:
+        await websocket.accept()
+        sub = service.event_hub.subscribe_global()
+        _loop, queue = sub
+        try:
+            while True:
+                event = await queue.get()
+                await websocket.send_json(event)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            service.event_hub.unsubscribe_global(sub)
 
     @application.websocket("/ws/recordings/{recording_id}")
     async def recording_ws(websocket: WebSocket, recording_id: str) -> None:

@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 import uuid
 from collections import Counter
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from backend.app.asr.base import SegmentResult
 from backend.app.asr.earlybird_engine import EarlybirdASREngine
-from backend.app.asr.google_agy_engine import GoogleAgyASREngine, check_agy_status
+from backend.app.asr.google_agy_engine import (
+    GoogleAgyASREngine,
+    check_agy_status,
+    list_google_models,
+)
 from backend.app.audio.dsp import read_canonical_wav, slice_wav_lossless, stitch_wavs_smart
 from backend.app.audio.live_stream import LiveEarlybirdSession
 from backend.app.audio.recorder import (
@@ -27,18 +33,25 @@ from backend.app.db.repository import _UNSET, RecordingRepository
 from backend.app.refinement.base import SegmentInput
 from backend.app.refinement.google_agy_provider import GoogleAgyRefinementProvider
 from backend.app.refinement.guardrails import compute_retention_score
-from backend.app.refinement.local_llm_provider import LocalLlmRefinementProvider
+from backend.app.refinement.local_llm_provider import (
+    LocalLlmRefinementProvider,
+    list_ollama_models,
+)
+from backend.app.refinement.prompts import POLISH_PROMPT_SUMMARY, PROMPT_VERSION
 from backend.app.refinement.stub_provider import DeterministicStubRefinementProvider
 
 
 class RecordingEventHub:
-    """Thread-safe per-recording WebSocket event broadcaster."""
+    """Thread-safe per-recording and global WebSocket event broadcaster."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._subscribers: dict[
             str, set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]]
         ] = {}
+        self._global_subscribers: set[
+            tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]
+        ] = set()
 
     def subscribe(
         self, recording_id: str
@@ -66,6 +79,32 @@ class RecordingEventHub:
     def publish(self, recording_id: str, event: dict[str, Any]) -> None:
         with self._lock:
             subs = list(self._subscribers.get(recording_id, ()))
+        for loop, queue in subs:
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, event)
+            except RuntimeError:
+                pass
+
+    def subscribe_global(
+        self,
+    ) -> tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]:
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        sub = (loop, queue)
+        with self._lock:
+            self._global_subscribers.add(sub)
+        return sub
+
+    def unsubscribe_global(
+        self,
+        sub: tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]],
+    ) -> None:
+        with self._lock:
+            self._global_subscribers.discard(sub)
+
+    def publish_global(self, event: dict[str, Any]) -> None:
+        with self._lock:
+            subs = list(self._global_subscribers)
         for loop, queue in subs:
             try:
                 loop.call_soon_threadsafe(queue.put_nowait, event)
@@ -116,7 +155,29 @@ class OpenPlaudService:
         self._recorders: dict[str, AudioRecorder] = {}
         self._recorder_assets: dict[str, str] = {}
         self._live_sessions: dict[str, LiveEarlybirdSession] = {}
-        self._workers: dict[str, threading.Thread] = {}
+        self._local_asr_executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="openplaud-local-asr",
+        )
+        self._google_asr_executor = ThreadPoolExecutor(
+            max_workers=2,
+            thread_name_prefix="openplaud-google-asr",
+        )
+        self._futures: dict[str, Future[None]] = {}
+
+    def shutdown(self) -> None:
+        """Gracefully release bounded transcription executors."""
+        self._local_asr_executor.shutdown(wait=False, cancel_futures=False)
+        self._google_asr_executor.shutdown(wait=False, cancel_futures=False)
+
+    def _emit_recording_updated(self, recording_id: str, status: str) -> None:
+        self.event_hub.publish_global(
+            {
+                "type": "recording_updated",
+                "recording_id": recording_id,
+                "status": status,
+            }
+        )
 
     def _spec_path(self, asset_id: str) -> Path:
         assert self.settings.spectrogram_dir is not None
@@ -140,6 +201,7 @@ class OpenPlaudService:
             "vad_min_silence_ms": self.settings.vad_min_silence_ms,
             "vad_speech_pad_ms": self.settings.vad_speech_pad_ms,
             "vad_max_segment_ms": self.settings.vad_max_segment_ms,
+            "polish_prompt_summary": POLISH_PROMPT_SUMMARY,
         }
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
@@ -158,6 +220,18 @@ class OpenPlaudService:
             agy_executable=self.settings.agy_executable,
             model=self.settings.agy_model,
         )
+
+    def get_google_models(self) -> dict[str, Any]:
+        return list_google_models(agy_executable=self.settings.agy_executable)
+
+    def get_ollama_models(self) -> dict[str, Any]:
+        return list_ollama_models(base_url=self.settings.local_llm_base_url)
+
+    def get_refinement_prompt(self) -> dict[str, str]:
+        return {
+            "prompt_version": PROMPT_VERSION,
+            "summary": POLISH_PROMPT_SUMMARY,
+        }
 
     def list_devices(self) -> list[dict[str, Any]]:
         return list_input_devices()
@@ -207,9 +281,25 @@ class OpenPlaudService:
                 live_session.stop()
             except Exception:
                 pass
-        deleted = self.repo.delete_recording(recording_id)
+        deleted, orphaned_assets = self.repo.delete_recording_and_prune_orphan_assets(
+            recording_id
+        )
         if not deleted:
             raise KeyError(f"Recording not found: {recording_id}")
+
+        for asset in orphaned_assets:
+            wav_path = Path(asset["file_path"])
+            try:
+                wav_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            spec_path = self._spec_path(asset["id"])
+            try:
+                spec_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+        self._emit_recording_updated(recording_id, "deleted")
 
     def _launch_transcription(
         self,
@@ -222,22 +312,21 @@ class OpenPlaudService:
             self._run_transcription(recording_id, asset, engine_name)
             return
 
-        def _worker() -> None:
-            try:
-                self._run_transcription(recording_id, asset, engine_name)
-            finally:
-                with self._lock:
-                    if self._workers.get(recording_id) is threading.current_thread():
-                        self._workers.pop(recording_id, None)
+        if engine_name == "google_agy":
+            executor = self._google_asr_executor
+        else:
+            executor = self._local_asr_executor
 
-        thread = threading.Thread(
-            target=_worker,
-            name=f"openplaud-transcribe-{recording_id[:8]}",
-            daemon=True,
-        )
+        future = executor.submit(self._run_transcription, recording_id, asset, engine_name)
         with self._lock:
-            self._workers[recording_id] = thread
-        thread.start()
+            self._futures[recording_id] = future
+
+        def _cleanup(done_future: Future[None]) -> None:
+            with self._lock:
+                if self._futures.get(recording_id) is done_future:
+                    self._futures.pop(recording_id, None)
+
+        future.add_done_callback(_cleanup)
 
     def start_recording(
         self,
@@ -296,6 +385,7 @@ class OpenPlaudService:
                     pass
             self.repo.update_recording_status(rec_id, "error", error_message=str(exc))
             self.event_hub.publish(rec_id, {"type": "error", "error": str(exc)})
+            self._emit_recording_updated(rec_id, "error")
             raise
 
         with self._lock:
@@ -304,6 +394,7 @@ class OpenPlaudService:
             if live_session is not None:
                 self._live_sessions[rec_id] = live_session
 
+        self._emit_recording_updated(rec_id, "recording")
         return self.get_recording_detail(rec_id)
 
     def stop_recording(self, recording_id: str, run_sync: bool = False) -> dict[str, Any]:
@@ -345,6 +436,7 @@ class OpenPlaudService:
             total_duration_ms=asset["duration_ms"],
             active_audio_asset_id=asset["id"],
         )
+        self._emit_recording_updated(recording_id, "transcribing")
         engine_name = detail["transcription_engine"]
         self._launch_transcription(recording_id, asset, engine_name, run_sync=run_sync)
         return self.get_recording_detail(recording_id)
@@ -399,8 +491,10 @@ class OpenPlaudService:
         except Exception as exc:
             self.repo.update_recording_status(rec_id, "error", error_message=str(exc))
             self.event_hub.publish(rec_id, {"type": "error", "error": str(exc)})
+            self._emit_recording_updated(rec_id, "error")
             raise
 
+        self._emit_recording_updated(rec_id, "transcribing")
         self._launch_transcription(rec_id, asset, chosen_engine, run_sync=run_sync)
         return self.get_recording_detail(rec_id)
 
@@ -424,6 +518,7 @@ class OpenPlaudService:
             status="transcribing",
             error_message=None,
         )
+        self._emit_recording_updated(recording_id, "transcribing")
         self._launch_transcription(recording_id, asset, chosen_engine, run_sync=run_sync)
         return self.get_recording_detail(recording_id)
 
@@ -451,6 +546,7 @@ class OpenPlaudService:
                     "segments_total": len(vad_segments),
                 },
             )
+            self._emit_recording_updated(recording_id, "transcribing")
 
             def _progress_cb(index: int, total: int, seg: SegmentResult) -> None:
                 self.event_hub.publish(
@@ -534,6 +630,7 @@ class OpenPlaudService:
                 recording_id,
                 {"type": "ready", "recording_id": recording_id},
             )
+            self._emit_recording_updated(recording_id, "ready")
         except Exception as exc:
             self.repo.update_recording_status(
                 recording_id,
@@ -544,6 +641,7 @@ class OpenPlaudService:
                 recording_id,
                 {"type": "error", "error": str(exc)},
             )
+            self._emit_recording_updated(recording_id, "error")
 
     def apply_manual_edit(
         self,
@@ -938,11 +1036,15 @@ class OpenPlaudService:
         )
 
         orig_title = detail["title"]
+        base_title = re.sub(r"^split_\d+\s*:\s*", "", orig_title, flags=re.IGNORECASE).strip()
+        if not base_title:
+            base_title = orig_title.strip()
+        start_idx = self.repo.get_next_split_index(base_title)
         engine = detail["transcription_engine"]
 
         part1_bundle = {
             "recording": {
-                "title": f"{orig_title} (Part 1)",
+                "title": f"split_{start_idx}: {base_title}",
                 "status": "ready",
                 "transcription_engine": engine,
                 "total_duration_ms": p1_dur,
@@ -975,7 +1077,7 @@ class OpenPlaudService:
 
         part2_bundle = {
             "recording": {
-                "title": f"{orig_title} (Part 2)",
+                "title": f"split_{start_idx + 1}: {base_title}",
                 "status": "ready",
                 "transcription_engine": engine,
                 "total_duration_ms": p2_dur,
@@ -1012,6 +1114,8 @@ class OpenPlaudService:
             part2_bundle=part2_bundle,
             keep_original=keep_original,
         )
+        self._emit_recording_updated(part1_detail["id"], "ready")
+        self._emit_recording_updated(part2_detail["id"], "ready")
         return {
             "effective_split_ms": effective_split_ms,
             "split_sample": int(slice_info["split_sample"]),
@@ -1179,7 +1283,9 @@ class OpenPlaudService:
             "revisions": revisions,
             "active_revision_id": active_revision_id,
         }
-        return self.repo.commit_stitch_atomic(stitched_bundle)
+        stitched_detail = self.repo.commit_stitch_atomic(stitched_bundle)
+        self._emit_recording_updated(stitched_detail["id"], "ready")
+        return stitched_detail
 
     def get_recording_audio_path(self, recording_id: str) -> Path:
         detail = self.get_recording_detail(recording_id)

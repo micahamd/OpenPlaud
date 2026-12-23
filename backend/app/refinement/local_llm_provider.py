@@ -4,15 +4,162 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
+from typing import Any
 
 import httpx
 
 from backend.app.refinement.base import RefinementProvider, RefinementResult, SegmentInput
 from backend.app.refinement.guardrails import compute_retention_score
-from backend.app.refinement.prompts import PROMPT_VERSION, build_cleanup_prompt
+from backend.app.refinement.prompts import (
+    CLEANUP_JSON_SCHEMA,
+    PROMPT_VERSION,
+    build_cleanup_prompt,
+)
 
 _FENCE_OPEN_RE = re.compile(r"^```(?:json)?\s*\n?", flags=re.IGNORECASE)
 _FENCE_CLOSE_RE = re.compile(r"\n?```\s*$")
+_SIZE_TOKEN_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT]?B)$", flags=re.IGNORECASE)
+
+
+def _format_size_label(size_bytes: int) -> str:
+    if size_bytes <= 0:
+        return ""
+    if size_bytes >= 1_000_000_000:
+        return f"{size_bytes / 1_000_000_000:.1f} GB"
+    return f"{round(size_bytes / 1_000_000)} MB"
+
+
+def _parse_size_bytes(size_str: str) -> int:
+    match = _SIZE_TOKEN_RE.match(size_str.strip())
+    if not match:
+        return 0
+    val = float(match.group(1))
+    unit = match.group(2).upper()
+    multipliers = {
+        "B": 1,
+        "KB": 1_000,
+        "MB": 1_000_000,
+        "GB": 1_000_000_000,
+        "TB": 1_000_000_000_000,
+    }
+    return int(round(val * multipliers.get(unit, 1)))
+
+
+def list_ollama_models(
+    base_url: str = "http://127.0.0.1:11434",
+    timeout_s: float = 4.0,
+) -> dict[str, Any]:
+    """List installed Ollama models via HTTP /api/tags with `ollama list` CLI fallback."""
+    cleaned_url = base_url.rstrip("/")
+    tags_url = f"{cleaned_url}/api/tags"
+
+    try:
+        resp = httpx.get(tags_url, timeout=timeout_s)
+        if 200 <= resp.status_code < 300:
+            data = resp.json()
+            raw_models = data.get("models", []) if isinstance(data, dict) else []
+            models: list[dict[str, Any]] = []
+            for item in raw_models:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or item.get("model") or "").strip()
+                if not name:
+                    continue
+                size_bytes = int(item.get("size") or 0)
+                size_label = _format_size_label(size_bytes)
+                label = f"{name} ({size_label})" if size_label else name
+                models.append(
+                    {
+                        "id": name,
+                        "label": label,
+                        "size_bytes": size_bytes,
+                        "is_embedding": "embed" in name.lower(),
+                    }
+                )
+            return {
+                "running": True,
+                "source": "http",
+                "base_url": cleaned_url,
+                "models": models,
+                "error": None,
+            }
+        http_error = f"HTTP {resp.status_code}: {resp.text.strip()[:200]}"
+    except (httpx.HTTPError, ValueError) as exc:
+        http_error = str(exc)
+
+    ollama_exe = shutil.which("ollama")
+    if not ollama_exe:
+        return {
+            "running": False,
+            "source": "none",
+            "base_url": cleaned_url,
+            "models": [],
+            "error": http_error or "ollama executable not found",
+        }
+
+    try:
+        proc = subprocess.run(
+            [ollama_exe, "list"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {
+            "running": False,
+            "source": "none",
+            "base_url": cleaned_url,
+            "models": [],
+            "error": str(exc),
+        }
+
+    if proc.returncode != 0:
+        err_text = (proc.stderr or proc.stdout or "").strip()[:300] or f"exit code {proc.returncode}"
+        return {
+            "running": False,
+            "source": "none",
+            "base_url": cleaned_url,
+            "models": [],
+            "error": err_text,
+        }
+
+    models = []
+    for raw_line in proc.stdout.splitlines():
+        line = raw_line.strip()
+        if not line or line.upper().startswith("NAME "):
+            continue
+        parts = line.split()
+        if not parts:
+            continue
+        name = parts[0]
+        size_bytes = 0
+        if len(parts) >= 4:
+            size_candidate = f"{parts[2]} {parts[3]}"
+            size_bytes = _parse_size_bytes(size_candidate)
+        elif len(parts) >= 3:
+            size_bytes = _parse_size_bytes(parts[2])
+        size_label = _format_size_label(size_bytes)
+        label = f"{name} ({size_label})" if size_label else name
+        models.append(
+            {
+                "id": name,
+                "label": label,
+                "size_bytes": size_bytes,
+                "is_embedding": "embed" in name.lower(),
+            }
+        )
+
+    return {
+        "running": False,
+        "source": "cli",
+        "base_url": cleaned_url,
+        "models": models,
+        "error": None,
+    }
 
 
 def _strip_markdown_fences(content: str) -> str:
@@ -33,7 +180,7 @@ class LocalLlmRefinementProvider(RefinementProvider):
         self,
         base_url: str = "http://127.0.0.1:11434",
         model: str | None = None,
-        timeout_s: float = 120.0,
+        timeout_s: float = 180.0,
     ) -> None:
         self.base_url = base_url
         self.model = model
@@ -58,16 +205,34 @@ class LocalLlmRefinementProvider(RefinementProvider):
             )
 
         url = f"{self.base_url.rstrip('/')}/v1/chat/completions"
+        messages = [{"role": "user", "content": build_cleanup_prompt(segments)}]
         try:
             response = httpx.post(
                 url,
                 json={
                     "model": self.model,
-                    "messages": [{"role": "user", "content": build_cleanup_prompt(segments)}],
-                    "response_format": {"type": "json_object"},
+                    "messages": messages,
+                    "response_format": {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "openplaud_cleanup",
+                            "strict": True,
+                            "schema": CLEANUP_JSON_SCHEMA,
+                        },
+                    },
                 },
                 timeout=self.timeout_s,
             )
+            if response.status_code in (400, 422):
+                response = httpx.post(
+                    url,
+                    json={
+                        "model": self.model,
+                        "messages": messages,
+                        "response_format": {"type": "json_object"},
+                    },
+                    timeout=self.timeout_s,
+                )
         except httpx.HTTPError as exc:
             raise RuntimeError(f"Local LLM request failed: {exc}") from exc
 

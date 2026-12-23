@@ -15,6 +15,7 @@ from backend.app.audio.dsp import CANONICAL_SR
 
 _SPLIT_MIN_OFFSET_MS = 18000
 _ENERGY_WINDOW_MS = 100
+_VAD_INFER_LOCK = threading.Lock()
 
 
 @dataclass
@@ -116,14 +117,15 @@ class SileroVADSegmenter:
             return []
 
         model = self._get_model()
-        raw_timestamps = get_speech_timestamps(
-            torch.from_numpy(mono),
-            model,
-            sampling_rate=CANONICAL_SR,
-            min_silence_duration_ms=int(min_silence_ms),
-            speech_pad_ms=int(speech_pad_ms),
-            return_seconds=False,
-        )
+        with _VAD_INFER_LOCK:
+            raw_timestamps = get_speech_timestamps(
+                torch.from_numpy(mono),
+                model,
+                sampling_rate=CANONICAL_SR,
+                min_silence_duration_ms=int(min_silence_ms),
+                speech_pad_ms=int(speech_pad_ms),
+                return_seconds=False,
+            )
 
         max_samples = max(2, int(round(max_segment_ms * CANONICAL_SR / 1000.0)))
         min_offset_samples = int(round(_SPLIT_MIN_OFFSET_MS * CANONICAL_SR / 1000.0))

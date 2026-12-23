@@ -63,6 +63,17 @@ STOPWORDS: frozenset[str] = frozenset(
         "have",
         "has",
         "had",
+        "uh",
+        "uhh",
+        "um",
+        "umm",
+        "hmm",
+        "hm",
+        "mm",
+        "er",
+        "erm",
+        "ah",
+        "ahh",
     }
 )
 

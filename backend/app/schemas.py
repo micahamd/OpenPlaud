@@ -81,6 +81,27 @@ class SettingsResponse(BaseModel):
     vad_min_silence_ms: int
     vad_speech_pad_ms: int
     vad_max_segment_ms: int
+    polish_prompt_summary: str
+
+
+class GoogleModelsResponse(BaseModel):
+    available: bool
+    models: list[dict[str, Any]]
+    default_model: str
+    error: str | None = None
+
+
+class OllamaModelsResponse(BaseModel):
+    running: bool
+    source: str
+    base_url: str
+    models: list[dict[str, Any]]
+    error: str | None = None
+
+
+class RefinementPromptResponse(BaseModel):
+    prompt_version: str
+    summary: str
 
 
 class GoogleAuthStatusResponse(BaseModel):
