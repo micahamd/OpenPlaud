@@ -18,7 +18,7 @@ PHASE CHECKLIST
 Phase 0: Environment, Fixtures, and Verification Setup - VERIFIED
 Phase 1: Core Backend, Storage, Audio Capture, and Dual ASR - VERIFIED
 Phase 2: Frontend Workspace, Editing, Split, and Smart Stitching - VERIFIED
-Phase 3: Polish with AI and Refinement Revisions - PENDING
+Phase 3: Polish with AI and Refinement Revisions - VERIFIED
 Phase 4: Export Workflows - PENDING
 Phase 5: iPhone and Cross-Platform Migration - PENDING
 
@@ -66,3 +66,17 @@ CHRONOLOGICAL LOG
     - Smart Stitch flow: PASS (selected Part 2 then Part 1, Stitch Recordings created merged note with Stitched badge and Part 2 before Part 1).
     - Mobile 390x844 responsive check: initial run caught clipped Spectrogram / Split button in audio bar; fixed via CSS wrap media query and re-verified PASS (zero clipping, right edge 378/390 px, two-row header Raw/Polished/Diff clean, zero horizontal overflow, 0 console errors, 0 HTTP 4xx/5xx).
   Phase 2 Cross-Check: All Phase 2 acceptance criteria are VERIFIED.
+2026-12-23T12:10:37+12:00 - Phase 3 completed (VERIFIED). Google Antigravity CLI Polish with AI, Local LLM adapter, live in-vivo Earlybird captions, Phase 3 test suite, and live browser verification completed.
+  Git Checkpoints: 601722e (Slice 3A backend Google cleanup, Local LLM adapter, recorder pcm_callback, LiveEarlybirdSession, config, schemas, services, main) and 051c61a (Slices 3B and 3C frontend Settings, live captions, default Google cleanup, and Phase 3 test suite).
+  Frontend Verification: npx tsc -p tsconfig.app.json --noEmit exit 0; npm run build exit 0 (140 ms, index-DucL5t6H.css 15.69 kB, index-DAB3-e6x.js 290.53 kB); oxlint src/ 0 errors (2 pre-existing react(set-state-in-effect) warnings outside Slice 3B edits in TranscriptView.tsx and SpectrogramEditor.tsx).
+  Backend Full Test Suite: pytest -v -s backend/tests passed 18/18 in 124.40 s (0 failures, 0 skipped, 2 upstream silero_vad DeprecationWarnings):
+    - test_settings_phase3_persistence PASSED
+    - test_live_earlybird_session_streaming_meandering_sample PASSED (112 live_partial events, 3/3 committed utterances flushed across 5 s and 8 s pauses, clean thread shutdown)
+    - test_local_llm_provider_unconfigured_and_mocked PASSED (ValueError when unconfigured, fenced JSON parsed, missing-segment fallback, retention 1.0)
+    - test_primary_workflow_earlybird_transcribe_then_google_agy_polish PASSED (Local Earlybird-29M to live Google agy refine retention=1.0000, model=gemini-helium-low, flagged=[], immutable raw_text, followed by split inheriting google_agy in both Part 1 and Part 2)
+    - All 14 Phase 1 and Phase 2 tests PASSED (including unconfigured local_llm HTTP 400 check).
+  Live Browser Verification on http://127.0.0.1:8765 (isolated temp DATA_DIR cleaned up afterward):
+    - Settings default Polish with AI provider = Google (Antigravity CLI), Live In-Vivo Captions visible and checked, Google Account panel showed Available and Authenticated (gemini-helium-low).
+    - Primary Workflow Note (Earlybird-29M): clicking bottom-right Polish with AI returned HTTP 200 (approx 13-14 s), toast "Polished with Google.", Polished view added clean commas and terminal period with zero omitted content, Diff highlighted exact punctuation additions, Raw preserved unmodified transcript, 0 console errors, 0 HTTP >= 400 errors.
+  Minor Cosmetic Note (optional future polish): Back chevron renders on desktop viewport next to title; 2 pre-existing oxlint warnings in TranscriptView.tsx and SpectrogramEditor.tsx.
+  Phase 3 Cross-Check: All Phase 3 acceptance criteria are VERIFIED.
