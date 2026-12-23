@@ -25,7 +25,7 @@ enum SmtpClient {
     }
 
     private static func encodeBase64CRLF(_ data: Data) -> Data {
-        data.base64EncodedData(options: [.lineLength76Characters, .endLineWithCarriageReturnLineFeed])
+        data.base64EncodedData(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
     }
 
     static func buildMimeMessage(

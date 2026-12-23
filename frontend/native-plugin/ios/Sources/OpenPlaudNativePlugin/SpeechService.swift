@@ -456,6 +456,12 @@ final class LiveSpeechSession {
         self.onUpdate = onUpdate
     }
 
+    private func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+
     func start() async throws {
         let targetLocale = Locale(identifier: "en-US")
         guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: targetLocale) else {
@@ -481,15 +487,15 @@ final class LiveSpeechSession {
             capturedContinuation = cont
         }
 
-        lock.lock()
-        self.analyzer = analyzer
-        self.bestFormat = format
-        self.continuation = capturedContinuation
-        self.isStopped = false
-        self.receivedAnyInput = false
-        self.committedLines = []
-        self.utteranceIndex = 0
-        lock.unlock()
+        withLock {
+            self.analyzer = analyzer
+            self.bestFormat = format
+            self.continuation = capturedContinuation
+            self.isStopped = false
+            self.receivedAnyInput = false
+            self.committedLines = []
+            self.utteranceIndex = 0
+        }
 
         consumerTask = Task { [weak self] in
             do {
@@ -499,31 +505,30 @@ final class LiveSpeechSession {
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     if text.isEmpty { continue }
 
-                    let payload: [String: Any]
-                    self.lock.lock()
-                    if result.isFinal {
-                        self.committedLines.append(text)
-                        self.utteranceIndex += 1
-                        payload = [
-                            "type": "live_partial",
-                            "utterance_index": self.utteranceIndex,
-                            "committed": self.committedLines,
-                            "partial_text": "",
-                            "guess": [String]()
-                        ]
-                    } else {
-                        let guessTokens = text
-                            .split(whereSeparator: { $0.isWhitespace })
-                            .map { String($0) }
-                        payload = [
-                            "type": "live_partial",
-                            "utterance_index": self.utteranceIndex,
-                            "committed": self.committedLines,
-                            "partial_text": text,
-                            "guess": guessTokens
-                        ]
+                    let payload: [String: Any] = self.withLock {
+                        if result.isFinal {
+                            self.committedLines.append(text)
+                            self.utteranceIndex += 1
+                            return [
+                                "type": "live_partial",
+                                "utterance_index": self.utteranceIndex,
+                                "committed": self.committedLines,
+                                "partial_text": "",
+                                "guess": [String]()
+                            ]
+                        } else {
+                            let guessTokens = text
+                                .split(whereSeparator: { $0.isWhitespace })
+                                .map { String($0) }
+                            return [
+                                "type": "live_partial",
+                                "utterance_index": self.utteranceIndex,
+                                "committed": self.committedLines,
+                                "partial_text": text,
+                                "guess": guessTokens
+                            ]
+                        }
                     }
-                    self.lock.unlock()
                     self.onUpdate(payload)
                 }
             } catch {
@@ -580,24 +585,29 @@ final class LiveSpeechSession {
     }
 
     func stop() async {
-        lock.lock()
-        if isStopped {
-            lock.unlock()
+        guard let (cont, activeAnalyzer, hadInput, activeAnalyzerTask, activeConsumerTask) = withLock({
+            () -> (
+                AsyncStream<AnalyzerInput>.Continuation?,
+                SpeechAnalyzer?,
+                Bool,
+                Task<Void, Never>?,
+                Task<Void, Never>?
+            )? in
+            if isStopped {
+                return nil
+            }
+            isStopped = true
+            let state = (continuation, analyzer, receivedAnyInput, analyzerTask, consumerTask)
+            continuation = nil
+            analyzer = nil
+            converter = nil
+            lastInputFormat = nil
+            analyzerTask = nil
+            consumerTask = nil
+            return state
+        }) else {
             return
         }
-        isStopped = true
-        let cont = continuation
-        let activeAnalyzer = analyzer
-        let hadInput = receivedAnyInput
-        let activeAnalyzerTask = analyzerTask
-        let activeConsumerTask = consumerTask
-        continuation = nil
-        analyzer = nil
-        converter = nil
-        lastInputFormat = nil
-        analyzerTask = nil
-        consumerTask = nil
-        lock.unlock()
 
         cont?.finish()
         if let activeAnalyzer = activeAnalyzer {
