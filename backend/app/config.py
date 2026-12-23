@@ -9,11 +9,21 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 AsrEngine = Literal["earlybird", "google_agy"]
+RefinementProviderName = Literal["google_agy", "stub", "local_llm"]
 
 _DEFAULT_AGY_PATH = Path(r"C:\Users\micah\AppData\Local\agy\bin\agy.exe")
 _DEFAULT_FFMPEG_PATH = Path(r"C:\ffmpeg\bin\ffmpeg.exe")
-_PERSISTED_KEYS = ("default_asr_engine", "default_input_device", "agy_model")
+_PERSISTED_KEYS = (
+    "default_asr_engine",
+    "default_input_device",
+    "agy_model",
+    "default_refinement_provider",
+    "live_transcription_enabled",
+    "local_llm_base_url",
+    "local_llm_model",
+)
 _VALID_ASR_ENGINES = {"earlybird", "google_agy"}
+_VALID_REFINEMENT_PROVIDERS = {"google_agy", "stub", "local_llm"}
 
 
 def _default_workspace_root() -> Path:
@@ -41,6 +51,10 @@ class Settings(BaseSettings):
 
     default_asr_engine: AsrEngine = "earlybird"
     default_input_device: int | None = None
+    default_refinement_provider: RefinementProviderName = "google_agy"
+    live_transcription_enabled: bool = True
+    local_llm_base_url: str = "http://127.0.0.1:11434"
+    local_llm_model: str | None = None
 
     agy_executable: str | None = None
     agy_model: str = "gemini-helium-low"
@@ -128,6 +142,33 @@ class Settings(BaseSettings):
         if "agy_model" in raw and isinstance(raw["agy_model"], str) and raw["agy_model"].strip():
             self.agy_model = raw["agy_model"].strip()
             applied["agy_model"] = self.agy_model
+        if (
+            "default_refinement_provider" in raw
+            and raw["default_refinement_provider"] in _VALID_REFINEMENT_PROVIDERS
+        ):
+            self.default_refinement_provider = raw["default_refinement_provider"]
+            applied["default_refinement_provider"] = self.default_refinement_provider
+        if "live_transcription_enabled" in raw and isinstance(
+            raw["live_transcription_enabled"], bool
+        ):
+            self.live_transcription_enabled = raw["live_transcription_enabled"]
+            applied["live_transcription_enabled"] = self.live_transcription_enabled
+        if (
+            "local_llm_base_url" in raw
+            and isinstance(raw["local_llm_base_url"], str)
+            and raw["local_llm_base_url"].strip()
+        ):
+            self.local_llm_base_url = raw["local_llm_base_url"].strip()
+            applied["local_llm_base_url"] = self.local_llm_base_url
+        if "local_llm_model" in raw:
+            value = raw["local_llm_model"]
+            if value is None:
+                self.local_llm_model = None
+                applied["local_llm_model"] = None
+            elif isinstance(value, str):
+                cleaned = value.strip()
+                self.local_llm_model = cleaned if cleaned else None
+                applied["local_llm_model"] = self.local_llm_model
         return applied
 
     def save_persisted_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
@@ -161,11 +202,52 @@ class Settings(BaseSettings):
                 cleaned = value.strip()
                 current[key] = cleaned
                 self.agy_model = cleaned
+            elif key == "default_refinement_provider":
+                if value not in _VALID_REFINEMENT_PROVIDERS:
+                    raise ValueError(f"Unsupported default_refinement_provider: {value!r}")
+                current[key] = value
+                self.default_refinement_provider = value
+            elif key == "live_transcription_enabled":
+                if not isinstance(value, bool):
+                    raise ValueError(
+                        f"live_transcription_enabled must be bool, got {value!r}"
+                    )
+                current[key] = value
+                self.live_transcription_enabled = value
+            elif key == "local_llm_base_url":
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(
+                        f"local_llm_base_url must be a non-empty string, got {value!r}"
+                    )
+                cleaned = value.strip()
+                current[key] = cleaned
+                self.local_llm_base_url = cleaned
+            elif key == "local_llm_model":
+                if value is None:
+                    current[key] = None
+                    self.local_llm_model = None
+                elif isinstance(value, str):
+                    cleaned = value.strip()
+                    normalized = cleaned if cleaned else None
+                    current[key] = normalized
+                    self.local_llm_model = normalized
+                else:
+                    raise ValueError(
+                        f"local_llm_model must be str or None, got {value!r}"
+                    )
 
         persisted_snapshot = {
             "default_asr_engine": current.get("default_asr_engine", self.default_asr_engine),
             "default_input_device": current.get("default_input_device", self.default_input_device),
             "agy_model": current.get("agy_model", self.agy_model),
+            "default_refinement_provider": current.get(
+                "default_refinement_provider", self.default_refinement_provider
+            ),
+            "live_transcription_enabled": current.get(
+                "live_transcription_enabled", self.live_transcription_enabled
+            ),
+            "local_llm_base_url": current.get("local_llm_base_url", self.local_llm_base_url),
+            "local_llm_model": current.get("local_llm_model", self.local_llm_model),
         }
         self.settings_file.write_text(
             json.dumps(persisted_snapshot, indent=2) + "\n",

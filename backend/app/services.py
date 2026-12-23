@@ -14,6 +14,7 @@ from backend.app.asr.base import SegmentResult
 from backend.app.asr.earlybird_engine import EarlybirdASREngine
 from backend.app.asr.google_agy_engine import GoogleAgyASREngine, check_agy_status
 from backend.app.audio.dsp import read_canonical_wav, slice_wav_lossless, stitch_wavs_smart
+from backend.app.audio.live_stream import LiveEarlybirdSession
 from backend.app.audio.recorder import (
     AudioRecorder,
     import_audio_to_canonical_wav,
@@ -24,7 +25,9 @@ from backend.app.audio.vad import SileroVADSegmenter
 from backend.app.config import Settings, get_settings
 from backend.app.db.repository import _UNSET, RecordingRepository
 from backend.app.refinement.base import SegmentInput
+from backend.app.refinement.google_agy_provider import GoogleAgyRefinementProvider
 from backend.app.refinement.guardrails import compute_retention_score
+from backend.app.refinement.local_llm_provider import LocalLlmRefinementProvider
 from backend.app.refinement.stub_provider import DeterministicStubRefinementProvider
 
 
@@ -99,11 +102,20 @@ class OpenPlaudService:
             model=self.settings.agy_model,
         )
         self.stub_refiner = DeterministicStubRefinementProvider()
+        self.google_refiner = GoogleAgyRefinementProvider(
+            agy_executable=self.settings.agy_executable,
+            model=self.settings.agy_model,
+        )
+        self.local_llm_refiner = LocalLlmRefinementProvider(
+            base_url=self.settings.local_llm_base_url,
+            model=self.settings.local_llm_model,
+        )
 
         self.event_hub = RecordingEventHub()
         self._lock = threading.Lock()
         self._recorders: dict[str, AudioRecorder] = {}
         self._recorder_assets: dict[str, str] = {}
+        self._live_sessions: dict[str, LiveEarlybirdSession] = {}
         self._workers: dict[str, threading.Thread] = {}
 
     def _spec_path(self, asset_id: str) -> Path:
@@ -119,6 +131,10 @@ class OpenPlaudService:
             "default_asr_engine": self.settings.default_asr_engine,
             "default_input_device": self.settings.default_input_device,
             "agy_model": self.settings.agy_model,
+            "default_refinement_provider": self.settings.default_refinement_provider,
+            "live_transcription_enabled": self.settings.live_transcription_enabled,
+            "local_llm_base_url": self.settings.local_llm_base_url,
+            "local_llm_model": self.settings.local_llm_model,
             "agy_executable": self.settings.agy_executable,
             "ffmpeg_executable": self.settings.ffmpeg_executable,
             "vad_min_silence_ms": self.settings.vad_min_silence_ms,
@@ -130,6 +146,11 @@ class OpenPlaudService:
         self.settings.save_persisted_settings(updates)
         if "agy_model" in updates:
             self.google_engine.model = self.settings.agy_model
+            self.google_refiner.model = self.settings.agy_model
+        if "local_llm_base_url" in updates:
+            self.local_llm_refiner.base_url = self.settings.local_llm_base_url
+        if "local_llm_model" in updates:
+            self.local_llm_refiner.model = self.settings.local_llm_model
         return self.get_settings_dict()
 
     def get_google_auth_status(self) -> dict[str, Any]:
@@ -175,9 +196,15 @@ class OpenPlaudService:
         with self._lock:
             recorder = self._recorders.pop(recording_id, None)
             self._recorder_assets.pop(recording_id, None)
+            live_session = self._live_sessions.pop(recording_id, None)
         if recorder is not None:
             try:
                 recorder.stop()
+            except Exception:
+                pass
+        if live_session is not None:
+            try:
+                live_session.stop()
             except Exception:
                 pass
         deleted = self.repo.delete_recording(recording_id)
@@ -238,14 +265,35 @@ class OpenPlaudService:
         def _on_level(payload: dict[str, Any]) -> None:
             self.event_hub.publish(rec_id, payload)
 
+        live_session: LiveEarlybirdSession | None = None
+        pcm_callback = None
+        if chosen_engine == "earlybird" and self.settings.live_transcription_enabled:
+            try:
+                candidate = LiveEarlybirdSession(
+                    earlybird_engine=self.earlybird_engine,
+                    on_update=lambda event: self.event_hub.publish(rec_id, event),
+                )
+                candidate.start()
+                live_session = candidate
+                pcm_callback = candidate.push_pcm
+            except Exception:
+                live_session = None
+                pcm_callback = None
+
         recorder = AudioRecorder(
             output_wav=wav_path,
             device_index=chosen_device,
             level_callback=_on_level,
+            pcm_callback=pcm_callback,
         )
         try:
             recorder.start()
         except Exception as exc:
+            if live_session is not None:
+                try:
+                    live_session.stop()
+                except Exception:
+                    pass
             self.repo.update_recording_status(rec_id, "error", error_message=str(exc))
             self.event_hub.publish(rec_id, {"type": "error", "error": str(exc)})
             raise
@@ -253,6 +301,8 @@ class OpenPlaudService:
         with self._lock:
             self._recorders[rec_id] = recorder
             self._recorder_assets[rec_id] = asset_id
+            if live_session is not None:
+                self._live_sessions[rec_id] = live_session
 
         return self.get_recording_detail(rec_id)
 
@@ -261,11 +311,22 @@ class OpenPlaudService:
         with self._lock:
             recorder = self._recorders.pop(recording_id, None)
             asset_id = self._recorder_assets.pop(recording_id, None)
+            live_session = self._live_sessions.pop(recording_id, None)
 
         if recorder is None:
+            if live_session is not None:
+                try:
+                    live_session.stop()
+                except Exception:
+                    pass
             raise ValueError(f"Recording is not actively recording: {recording_id}")
 
         wav_meta = recorder.stop()
+        if live_session is not None:
+            try:
+                live_session.stop()
+            except Exception:
+                pass
         resolved_asset_id = asset_id or Path(wav_meta["file_path"]).stem
         asset = self.repo.create_audio_asset(
             file_path=wav_meta["file_path"],
@@ -533,15 +594,21 @@ class OpenPlaudService:
     def refine_recording(
         self,
         recording_id: str,
-        provider_name: str = "stub",
+        provider_name: str | None = None,
     ) -> dict[str, Any]:
         detail = self.get_recording_detail(recording_id)
-        if provider_name in ("google_agy", "local_llm"):
-            raise NotImplementedError(
-                f"Refinement provider '{provider_name}' is not implemented in Phase 1."
-            )
-        if provider_name != "stub":
-            raise ValueError(f"Unsupported refinement provider: {provider_name!r}")
+        chosen = provider_name or self.settings.default_refinement_provider
+        if chosen == "stub":
+            refiner = self.stub_refiner
+        elif chosen == "google_agy":
+            self.google_refiner.model = self.settings.agy_model
+            refiner = self.google_refiner
+        elif chosen == "local_llm":
+            self.local_llm_refiner.base_url = self.settings.local_llm_base_url
+            self.local_llm_refiner.model = self.settings.local_llm_model
+            refiner = self.local_llm_refiner
+        else:
+            raise ValueError(f"Unsupported refinement provider: {chosen!r}")
 
         segments = detail["segments"]
         active_rev = detail.get("active_revision")
@@ -554,7 +621,7 @@ class OpenPlaudService:
             SegmentInput(id=s["id"], text=active_map.get(s["id"], s["raw_text"]))
             for s in segments
         ]
-        result = self.stub_refiner.refine(current_inputs)
+        result = refiner.refine(current_inputs)
         retention_score, flagged_ids = compute_retention_score(raw_inputs, result.segment_map)
 
         self.repo.create_revision_atomic(

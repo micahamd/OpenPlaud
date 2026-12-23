@@ -65,12 +65,14 @@ class AudioRecorder:
         device_index: int | None = None,
         target_sr: int = CANONICAL_SR,
         level_callback: Callable[[dict], None] | None = None,
+        pcm_callback: Callable[[np.ndarray], None] | None = None,
         flush_interval_s: float = 1.0,
     ) -> None:
         self.output_wav = Path(output_wav)
         self.device_index = device_index
         self.target_sr = int(target_sr)
         self.level_callback = level_callback
+        self.pcm_callback = pcm_callback
         self.flush_interval_s = float(flush_interval_s)
 
         self._lock = threading.Lock()
@@ -139,6 +141,7 @@ class AudioRecorder:
 
         cb: Callable[[dict], None] | None = None
         payload: dict | None = None
+        pcm_cb: Callable[[np.ndarray], None] | None = None
 
         with self._lock:
             if not self._is_recording or self._sf is None:
@@ -159,6 +162,13 @@ class AudioRecorder:
                     "peak": peak,
                     "elapsed_ms": elapsed_ms,
                 }
+            pcm_cb = self.pcm_callback
+
+        if pcm_cb is not None and mono_clipped.size > 0:
+            try:
+                pcm_cb(mono_clipped.copy())
+            except Exception:
+                pass
 
         if cb is not None and payload is not None:
             try:

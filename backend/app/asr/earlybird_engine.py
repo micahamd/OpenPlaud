@@ -92,6 +92,10 @@ class EarlybirdASREngine(ASRProvider):
         self.repo = repo
         self.threads = threads
 
+    def get_model(self) -> Any:
+        """Return the cached singleton Earlybird model instance (thread-safe)."""
+        return _get_earlybird_model(self.repo, self.threads)
+
     def transcribe_segments(
         self,
         samples_f32: np.ndarray,
@@ -110,7 +114,7 @@ class EarlybirdASREngine(ASRProvider):
                 rtf=0.0,
             )
 
-        eb = _get_earlybird_model(self.repo, self.threads)
+        eb = self.get_model()
         scale = TARGET_SAMPLE_RATE / sr if sr != TARGET_SAMPLE_RATE else 1.0
 
         results: list[SegmentResult] = []

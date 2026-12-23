@@ -41,6 +41,7 @@ def build_cleanup_prompt(segments: list[SegmentInput]) -> str:
         "- Do NOT invent new facts or add commentary.\n"
         "- ONLY fix spelling, capitalization, punctuation, minor grammar, and obvious "
         "speech-recognition homophones while preserving every spoken point verbatim in spirit.\n"
-        "- Preserve every input segment ID exactly once.\n\n"
+        "- Preserve every input segment ID exactly once.\n"
+        "- Do NOT call any tools, read files, or run shell commands. Return only JSON matching the schema.\n\n"
         f"INPUT SEGMENTS:\n{serialized}\n"
     )

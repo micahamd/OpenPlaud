@@ -14,6 +14,10 @@ class SettingsUpdateRequest(BaseModel):
     default_asr_engine: AsrEngineLiteral | None = None
     default_input_device: int | None = None
     agy_model: str | None = None
+    default_refinement_provider: RefinementProviderLiteral | None = None
+    live_transcription_enabled: bool | None = None
+    local_llm_base_url: str | None = None
+    local_llm_model: str | None = None
 
 
 class StartRecordingRequest(BaseModel):
@@ -37,7 +41,7 @@ class ManualEditRequest(BaseModel):
 
 
 class RefineRequest(BaseModel):
-    provider: RefinementProviderLiteral = "stub"
+    provider: RefinementProviderLiteral | None = None
 
 
 class SplitRequest(BaseModel):
@@ -68,6 +72,10 @@ class SettingsResponse(BaseModel):
     default_asr_engine: AsrEngineLiteral
     default_input_device: int | None
     agy_model: str
+    default_refinement_provider: RefinementProviderLiteral
+    live_transcription_enabled: bool
+    local_llm_base_url: str
+    local_llm_model: str | None = None
     agy_executable: str | None = None
     ffmpeg_executable: str | None = None
     vad_min_silence_ms: int

@@ -287,9 +287,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise _handle_service_error(exc) from exc
 
     @application.post("/api/recordings/{recording_id}/refine")
-    def refine_recording(recording_id: str, body: RefineRequest) -> dict[str, Any]:
+    def refine_recording(recording_id: str, body: RefineRequest | None = None) -> dict[str, Any]:
+        req = body or RefineRequest()
         try:
-            return service.refine_recording(recording_id, provider_name=body.provider)
+            return service.refine_recording(recording_id, provider_name=req.provider)
         except Exception as exc:
             raise _handle_service_error(exc) from exc
 
