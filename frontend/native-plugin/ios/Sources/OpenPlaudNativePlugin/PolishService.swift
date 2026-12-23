@@ -1,0 +1,288 @@
+import Foundation
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
+
+protocol RefinementProviderProtocol {
+    var providerName: String { get }
+    var modelName: String { get }
+    var promptVersion: String { get }
+    func refine(segments: [SegmentInputItem]) async throws -> RefinementResultItem
+}
+
+enum RetentionGuardrail {
+    static let stopwords: Set<String> = [
+        "a", "an", "the", "and", "or", "but", "if", "then", "else", "so",
+        "of", "to", "in", "on", "at", "for", "from", "by", "with", "as",
+        "is", "am", "are", "was", "were", "be", "been", "being",
+        "it", "its", "this", "that", "these", "those",
+        "i", "me", "my", "you", "your", "he", "him", "his",
+        "she", "her", "we", "us", "our", "they", "them", "their",
+        "do", "does", "did", "have", "has", "had",
+        "uh", "uhh", "um", "umm", "hmm", "hm", "mm", "er", "erm", "ah", "ahh"
+    ]
+
+    private static let tokenRegex = try! NSRegularExpression(pattern: #"[a-z0-9]+"#)
+
+    static func normalizeContentWords(_ text: String) -> [String] {
+        let lower = text.lowercased()
+        let range = NSRange(lower.startIndex..<lower.endIndex, in: lower)
+        let matches = tokenRegex.matches(in: lower, options: [], range: range)
+        var words: [String] = []
+        words.reserveCapacity(matches.count)
+        for match in matches {
+            guard let r = Range(match.range, in: lower) else { continue }
+            let token = String(lower[r])
+            if !stopwords.contains(token) {
+                words.append(token)
+            }
+        }
+        return words
+    }
+
+    static func computeRetentionScore(
+        rawSegments: [SegmentInputItem],
+        refinedMap: [String: String],
+        threshold: Double = 0.85
+    ) -> (score: Double, flaggedSegmentIds: [String]) {
+        var totalRaw = 0
+        var totalMatched = 0
+        var flaggedSegmentIds: [String] = []
+
+        for segment in rawSegments {
+            let rawWords = normalizeContentWords(segment.text)
+            if rawWords.isEmpty { continue }
+
+            let refinedText = refinedMap[segment.id] ?? ""
+            let refinedWords = normalizeContentWords(refinedText)
+
+            var rawCounts: [String: Int] = [:]
+            for w in rawWords { rawCounts[w, default: 0] += 1 }
+            var refinedCounts: [String: Int] = [:]
+            for w in refinedWords { refinedCounts[w, default: 0] += 1 }
+
+            var matched = 0
+            var segTotal = 0
+            for (word, count) in rawCounts {
+                segTotal += count
+                matched += min(count, refinedCounts[word] ?? 0)
+            }
+
+            let segScore = Double(matched) / Double(segTotal)
+            totalRaw += segTotal
+            totalMatched += matched
+
+            if segScore < threshold {
+                flaggedSegmentIds.append(segment.id)
+            }
+        }
+
+        let overallScore = totalRaw == 0 ? 1.0 : Double(totalMatched) / Double(totalRaw)
+        return (overallScore, flaggedSegmentIds)
+    }
+}
+
+enum TextFillerCleaner {
+    private static let fillerRegex = try! NSRegularExpression(
+        pattern: #"\b(?:uhh?|umm?|hmm+|erm?)\b"#,
+        options: [.caseInsensitive]
+    )
+    private static let spaceBeforePunctRegex = try! NSRegularExpression(
+        pattern: #"\s+([,.;:!?])"#
+    )
+    private static let duplicateCommaRegex = try! NSRegularExpression(
+        pattern: #"(?:,\s*){2,}"#
+    )
+    private static let leadingPunctRegex = try! NSRegularExpression(
+        pattern: #"^[,;:\s]+"#
+    )
+    private static let whitespaceRegex = try! NSRegularExpression(pattern: #"\s+"#)
+
+    static func stripFillers(_ text: String) -> String {
+        var s = text
+        let r1 = NSRange(s.startIndex..<s.endIndex, in: s)
+        s = fillerRegex.stringByReplacingMatches(in: s, options: [], range: r1, withTemplate: "")
+        let r2 = NSRange(s.startIndex..<s.endIndex, in: s)
+        s = spaceBeforePunctRegex.stringByReplacingMatches(in: s, options: [], range: r2, withTemplate: "$1")
+        let r3 = NSRange(s.startIndex..<s.endIndex, in: s)
+        s = duplicateCommaRegex.stringByReplacingMatches(in: s, options: [], range: r3, withTemplate: ", ")
+        let r4 = NSRange(s.startIndex..<s.endIndex, in: s)
+        s = whitespaceRegex.stringByReplacingMatches(in: s, options: [], range: r4, withTemplate: " ")
+        let r5 = NSRange(s.startIndex..<s.endIndex, in: s)
+        s = leadingPunctRegex.stringByReplacingMatches(in: s, options: [], range: r5, withTemplate: "")
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+final class StubRefinementProvider: RefinementProviderProtocol {
+    let providerName = "stub"
+    let modelName = "deterministic_stub_v1"
+    let promptVersion = "stub_v1"
+
+    private static let whitespaceRegex = try! NSRegularExpression(pattern: #"\s+"#)
+    private static let iContractionRegex = try! NSRegularExpression(pattern: #"\bi('(m|ve|ll|d))\b"#)
+    private static let standaloneIRegex = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9_'’])i(?![A-Za-z0-9_'’])"#)
+
+    func refine(segments: [SegmentInputItem]) async throws -> RefinementResultItem {
+        var segmentMap: [String: String] = [:]
+        var nonEmptyParts: [String] = []
+
+        for segment in segments {
+            let cleaned = Self.cleanSegmentText(segment.text)
+            segmentMap[segment.id] = cleaned
+            if !cleaned.isEmpty {
+                nonEmptyParts.append(cleaned)
+            }
+        }
+
+        let fullText = nonEmptyParts.joined(separator: "\n\n")
+        let (retentionScore, flaggedIds) = RetentionGuardrail.computeRetentionScore(
+            rawSegments: segments,
+            refinedMap: segmentMap
+        )
+
+        return RefinementResultItem(
+            provider: providerName,
+            modelName: modelName,
+            promptVersion: promptVersion,
+            segmentMap: segmentMap,
+            fullText: fullText,
+            retentionScore: retentionScore,
+            flaggedSegmentIds: flaggedIds
+        )
+    }
+
+    private static func cleanSegmentText(_ text: String) -> String {
+        var cleaned = TextFillerCleaner.stripFillers(text)
+        let rWs = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+        cleaned = whitespaceRegex.stringByReplacingMatches(in: cleaned, options: [], range: rWs, withTemplate: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else {
+            return ""
+        }
+
+        let rContr = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+        cleaned = iContractionRegex.stringByReplacingMatches(in: cleaned, options: [], range: rContr, withTemplate: "I$1")
+
+        let rStandalone = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+        cleaned = standaloneIRegex.stringByReplacingMatches(in: cleaned, options: [], range: rStandalone, withTemplate: "I")
+
+        if let firstLetterIdx = cleaned.firstIndex(where: { $0.isLetter }) {
+            let upper = String(cleaned[firstLetterIdx]).uppercased()
+            let nextIdx = cleaned.index(after: firstLetterIdx)
+            cleaned.replaceSubrange(firstLetterIdx..<nextIdx, with: upper)
+        }
+
+        if let last = cleaned.last, !".!?".contains(last) {
+            cleaned.append(".")
+        }
+
+        return cleaned
+    }
+}
+
+#if canImport(FoundationModels)
+@available(iOS 26.0, *)
+@Generable
+fileprivate struct PolishedSegmentOutput {
+    @Guide(description: "Cleaned, properly punctuated paragraph preserving all original facts and meaning without verbal fillers.")
+    var text: String
+}
+#endif
+
+final class AppleFoundationRefinementProvider: RefinementProviderProtocol {
+    let providerName = "apple_foundation"
+    let modelName = "apple_foundation_on_device"
+    let promptVersion = OpenPlaudConstants.promptVersion
+
+    static func availabilityStatus() -> AppleFoundationStatus {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            switch SystemLanguageModel.default.availability {
+            case .available:
+                return AppleFoundationStatus(
+                    available: true,
+                    reason: "Apple Intelligence on-device model ready."
+                )
+            case .unavailable(.deviceNotEligible):
+                return AppleFoundationStatus(
+                    available: false,
+                    reason: "This device does not support Apple Intelligence."
+                )
+            case .unavailable(.appleIntelligenceNotEnabled):
+                return AppleFoundationStatus(
+                    available: false,
+                    reason: "Enable Apple Intelligence in iOS Settings to use on-device polishing."
+                )
+            case .unavailable(.modelNotReady):
+                return AppleFoundationStatus(
+                    available: false,
+                    reason: "Apple Intelligence model is still downloading or preparing."
+                )
+            @unknown default:
+                return AppleFoundationStatus(
+                    available: false,
+                    reason: "Apple Intelligence model is currently unavailable."
+                )
+            }
+        }
+        #endif
+        return AppleFoundationStatus(
+            available: false,
+            reason: "Requires iOS 26 or later with Apple Intelligence."
+        )
+    }
+
+    func refine(segments: [SegmentInputItem]) async throws -> RefinementResultItem {
+        let status = Self.availabilityStatus()
+        guard status.available else {
+            throw OpenPlaudError.refinementError(status.reason)
+        }
+
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            let instructions = OpenPlaudConstants.polishPromptSummary
+                + "\nDo not omit facts, names, numbers, or meaning. Return only the cleaned paragraph."
+
+            var segmentMap: [String: String] = [:]
+            var nonEmptyParts: [String] = []
+
+            for segment in segments {
+                let original = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if original.isEmpty {
+                    segmentMap[segment.id] = ""
+                    continue
+                }
+
+                let session = LanguageModelSession(instructions: instructions)
+                let response = try await session.respond(
+                    to: original,
+                    generating: PolishedSegmentOutput.self
+                )
+                let candidate = response.content.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let finalText = candidate.isEmpty ? original : candidate
+                segmentMap[segment.id] = finalText
+                nonEmptyParts.append(finalText)
+            }
+
+            let fullText = nonEmptyParts.joined(separator: "\n\n")
+            let (retentionScore, flaggedIds) = RetentionGuardrail.computeRetentionScore(
+                rawSegments: segments,
+                refinedMap: segmentMap
+            )
+
+            return RefinementResultItem(
+                provider: providerName,
+                modelName: modelName,
+                promptVersion: promptVersion,
+                segmentMap: segmentMap,
+                fullText: fullText,
+                retentionScore: retentionScore,
+                flaggedSegmentIds: flaggedIds
+            )
+        }
+        #endif
+
+        throw OpenPlaudError.refinementError(status.reason)
+    }
+}
