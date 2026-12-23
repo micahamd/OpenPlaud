@@ -1,6 +1,7 @@
 data/
 .env
 .env.*
+!.env.example
 .venv/
 frontend/node_modules/
 frontend/dist/

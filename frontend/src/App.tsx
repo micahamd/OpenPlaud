@@ -20,6 +20,7 @@ import type {
 } from "./api/types";
 import { AudioPlayerBar } from "./components/AudioPlayerBar";
 import { CleanupButton } from "./components/CleanupButton";
+import { ExportModal } from "./components/ExportModal";
 import { LibraryView } from "./components/LibraryView";
 import { SettingsModal } from "./components/SettingsModal";
 import { SpectrogramEditor } from "./components/SpectrogramEditor";
@@ -29,12 +30,13 @@ import {
   type LivePartialState,
   type LiveSegment,
 } from "./components/TranscriptView";
+import { copyTextToClipboard } from "./utils/clipboard";
 import { providerLabel } from "./utils/format";
 
 type Theme = "light" | "dark";
 type MobileView = "library" | "note";
 type ViewMode = "raw" | "refined" | "diff";
-type ToastTone = "info" | "warn" | "error";
+type ToastTone = "info" | "success" | "warn" | "error";
 
 interface ToastState {
   id: number;
@@ -107,6 +109,9 @@ function App() {
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [isPolishing, setIsPolishing] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [copiedTranscript, setCopiedTranscript] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
 
   // Recording / import lifecycle
   const [engine, setEngine] = useState<AsrEngine>("earlybird");
@@ -245,6 +250,10 @@ function App() {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
         toastTimerRef.current = null;
+      }
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
       }
     };
   }, [closeWs, clearPoll, cancelPreview]);
@@ -625,6 +634,11 @@ function App() {
       }
 
       setSelectedId(id);
+      setCopiedTranscript(false);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
       setCurrentTimeMs(0);
       setIsPlaying(false);
       if (audioRef.current) {
@@ -1290,6 +1304,30 @@ function App() {
     }
   }, []);
 
+  const handleCopyVisibleTranscript = useCallback(async () => {
+    const rec = selectedRecording;
+    if (!rec || rec.status !== "ready") return;
+    const textToCopy =
+      viewMode === "raw" ? rec.raw_text : rec.active_text || rec.raw_text;
+    const ok = await copyTextToClipboard(textToCopy);
+    if (!mountedRef.current) return;
+    if (!ok) {
+      showToast("Could not copy transcript to clipboard.", "error");
+      return;
+    }
+    setCopiedTranscript(true);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedTranscript(false);
+      }
+      copiedTimerRef.current = null;
+    }, 1800);
+    showToast("Copied transcript to clipboard.", "success");
+  }, [selectedRecording, showToast, viewMode]);
+
   const allWords = useMemo<TranscriptWord[]>(() => {
     if (!selectedRecording) return [];
     const out: TranscriptWord[] = [];
@@ -1451,19 +1489,44 @@ function App() {
                   )}
 
                 {selectedRecording.status === "ready" && (
-                  <button
-                    type="button"
-                    className={`btn btn-sm${isEditing ? " btn-primary" : ""}`}
-                    onClick={() => {
-                      setSplitMode(false);
-                      setIsEditing((prev) => !prev);
-                    }}
-                  >
-                    {isEditing ? "Editing" : "Edit"}
-                  </button>
+                  <div className="workspace-action-buttons">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        void handleCopyVisibleTranscript();
+                      }}
+                    >
+                      {copiedTranscript ? "Copied" : "Copy"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setExportOpen(true);
+                      }}
+                    >
+                      Export
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm${isEditing ? " btn-primary" : ""}`}
+                      onClick={() => {
+                        setSplitMode(false);
+                        setIsEditing((prev) => !prev);
+                      }}
+                    >
+                      {isEditing ? "Editing" : "Edit"}
+                    </button>
+                  </div>
                 )}
 
-                <div ref={moreMenuRef} style={{ position: "relative" }}>
+                <div
+                  ref={moreMenuRef}
+                  className="workspace-more-menu"
+                  style={{ position: "relative" }}
+                >
                   <button
                     type="button"
                     className="btn btn-ghost btn-icon btn-sm"
@@ -1668,6 +1731,18 @@ function App() {
         onRefreshGoogleStatus={handleRefreshGoogleStatus}
       />
 
+      <ExportModal
+        open={exportOpen}
+        recording={selectedRecording}
+        settings={settings}
+        onClose={() => setExportOpen(false)}
+        onNotify={showToast}
+        onOpenSettings={() => {
+          setExportOpen(false);
+          handleOpenSettings();
+        }}
+      />
+
       <StitchModal
         open={stitchModalOpen}
         availableRecordings={recordings}
@@ -1691,7 +1766,9 @@ function App() {
                 ? " error"
                 : toast.tone === "warn"
                   ? " warn"
-                  : ""
+                  : toast.tone === "success"
+                    ? " success"
+                    : ""
             }`}
           >
             <span>{toast.message}</span>

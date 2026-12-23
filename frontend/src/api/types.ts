@@ -34,6 +34,14 @@ export interface SettingsData {
   live_transcription_enabled: boolean;
   local_llm_base_url: string;
   local_llm_model: string | null;
+  smtp_host: string | null;
+  smtp_port: number;
+  smtp_username: string | null;
+  smtp_from_email: string | null;
+  smtp_use_tls: boolean;
+  default_email_to: string | null;
+  smtp_password_configured: boolean;
+  smtp_configured: boolean;
   polish_prompt_summary?: string;
 }
 
@@ -78,6 +86,30 @@ export interface SettingsUpdate {
   live_transcription_enabled?: boolean;
   local_llm_base_url?: string;
   local_llm_model?: string | null;
+  smtp_host?: string | null;
+  smtp_port?: number;
+  smtp_username?: string | null;
+  smtp_from_email?: string | null;
+  smtp_use_tls?: boolean;
+  default_email_to?: string | null;
+}
+
+export type ExportVersion = "active" | "raw";
+
+export interface EmailExportRequest {
+  to_email?: string | null;
+  subject?: string | null;
+  version?: ExportVersion;
+  include_timestamps?: boolean;
+  attach_txt?: boolean;
+}
+
+export interface EmailExportResponse {
+  sent: boolean;
+  to_email: string;
+  subject: string;
+  bytes_sent: number;
+  attached_filename: string | null;
 }
 
 export interface GoogleAuthStatus {

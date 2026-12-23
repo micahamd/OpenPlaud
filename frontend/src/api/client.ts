@@ -1,6 +1,9 @@
 import type {
   AsrEngine,
   AudioDevice,
+  EmailExportRequest,
+  EmailExportResponse,
+  ExportVersion,
   GlobalWsEvent,
   GoogleAuthStatus,
   GoogleModelsResponse,
@@ -87,6 +90,45 @@ function parsePositiveNumberHeader(headers: Headers, name: string): number {
   return Number.isFinite(num) ? num : NaN;
 }
 
+function parseContentDispositionFilename(
+  header: string | null,
+  fallback: string,
+): string {
+  if (!header) return fallback;
+
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;\r\n]+)/i.exec(header);
+  if (utf8Match && utf8Match[1]) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim().replace(/^"|"$/g, ""));
+      if (decoded) return decoded;
+    } catch {
+      // Ignore malformed percent-encoding and try standard filename=.
+    }
+  }
+
+  const quotedMatch = /filename\s*=\s*"([^"]+)"/i.exec(header);
+  if (quotedMatch && quotedMatch[1]?.trim()) {
+    return quotedMatch[1].trim();
+  }
+
+  const unquotedMatch = /filename\s*=\s*([^;\r\n]+)/i.exec(header);
+  if (unquotedMatch && unquotedMatch[1]?.trim()) {
+    return unquotedMatch[1].trim().replace(/^"|"$/g, "") || fallback;
+  }
+
+  return fallback;
+}
+
+function buildExportTxtUrl(
+  id: string,
+  opts?: { version?: ExportVersion; includeTimestamps?: boolean },
+): string {
+  const params = new URLSearchParams();
+  params.set("version", opts?.version ?? "active");
+  params.set("include_timestamps", opts?.includeTimestamps ? "true" : "false");
+  return `/api/recordings/${encodeURIComponent(id)}/export/txt?${params.toString()}`;
+}
+
 export const api = {
   health(): Promise<HealthData> {
     return requestJson<HealthData>("/api/health");
@@ -123,6 +165,24 @@ export const api = {
     }
     if (Object.prototype.hasOwnProperty.call(updates, "local_llm_model")) {
       payload.local_llm_model = updates.local_llm_model;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, "smtp_host")) {
+      payload.smtp_host = updates.smtp_host;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, "smtp_port")) {
+      payload.smtp_port = updates.smtp_port;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, "smtp_username")) {
+      payload.smtp_username = updates.smtp_username;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, "smtp_from_email")) {
+      payload.smtp_from_email = updates.smtp_from_email;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, "smtp_use_tls")) {
+      payload.smtp_use_tls = updates.smtp_use_tls;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, "default_email_to")) {
+      payload.default_email_to = updates.default_email_to;
     }
     return requestJson<SettingsData>("/api/settings", jsonInit("PATCH", payload));
   },
@@ -236,6 +296,41 @@ export const api = {
 
   audioUrl(id: string): string {
     return `/api/recordings/${encodeURIComponent(id)}/audio`;
+  },
+
+  exportTxtUrl(
+    id: string,
+    opts?: { version?: ExportVersion; includeTimestamps?: boolean },
+  ): string {
+    return buildExportTxtUrl(id, opts);
+  },
+
+  async fetchExportTxt(
+    id: string,
+    opts?: { version?: ExportVersion; includeTimestamps?: boolean },
+  ): Promise<{ filename: string; text: string }> {
+    const res = await fetch(buildExportTxtUrl(id, opts));
+    if (!res.ok) {
+      const detail = await parseErrorDetail(res);
+      throw new ApiError(res.status, detail);
+    }
+    const text = await res.text();
+    const fallback = `${id.replace(/[^a-zA-Z0-9_-]/g, "_") || "transcript"}.txt`;
+    const filename = parseContentDispositionFilename(
+      res.headers.get("content-disposition"),
+      fallback,
+    );
+    return { filename, text };
+  },
+
+  sendExportEmail(
+    id: string,
+    payload: EmailExportRequest,
+  ): Promise<EmailExportResponse> {
+    return requestJson<EmailExportResponse>(
+      `/api/recordings/${encodeURIComponent(id)}/export/email`,
+      jsonInit("POST", payload),
+    );
   },
 
   async fetchSpectrogram(id: string): Promise<SpectrogramData> {

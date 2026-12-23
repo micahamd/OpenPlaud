@@ -78,6 +78,15 @@ function SettingsModalContent({
   const [fallbackPromptSummary, setFallbackPromptSummary] = useState<string | null>(
     null,
   );
+  const [smtpHostDraft, setSmtpHostDraft] = useState<string | null>(null);
+  const [smtpPortDraft, setSmtpPortDraft] = useState<string | null>(null);
+  const [smtpUseTlsDraft, setSmtpUseTlsDraft] = useState<boolean | null>(null);
+  const [smtpUsernameDraft, setSmtpUsernameDraft] = useState<string | null>(null);
+  const [smtpFromEmailDraft, setSmtpFromEmailDraft] = useState<string | null>(null);
+  const [defaultEmailToDraft, setDefaultEmailToDraft] = useState<string | null>(null);
+  const [isSavingSmtp, setIsSavingSmtp] = useState(false);
+  const [smtpSaveMessage, setSmtpSaveMessage] = useState<string | null>(null);
+  const [smtpErrorMessage, setSmtpErrorMessage] = useState<string | null>(null);
 
   const currentRefinementProvider: RefinementProvider =
     settings?.default_refinement_provider ?? "google_agy";
@@ -258,6 +267,62 @@ function SettingsModalContent({
     if (ok) {
       setLocalLlmBaseUrlDraft(null);
       void fetchOllamaModels();
+    }
+  };
+
+  const smtpHostValue = smtpHostDraft ?? (settings?.smtp_host ?? "");
+  const smtpPortValue = smtpPortDraft ?? String(settings?.smtp_port ?? 587);
+  const smtpUseTlsValue = smtpUseTlsDraft ?? (settings?.smtp_use_tls ?? true);
+  const smtpUsernameValue = smtpUsernameDraft ?? (settings?.smtp_username ?? "");
+  const smtpFromEmailValue = smtpFromEmailDraft ?? (settings?.smtp_from_email ?? "");
+  const defaultEmailToValue =
+    defaultEmailToDraft ?? (settings?.default_email_to ?? "");
+
+  const handleSaveSmtpSettings = async () => {
+    if (!settings || isSavingSmtp) return;
+    const parsedPort = Number(smtpPortValue.trim());
+    if (
+      !Number.isInteger(parsedPort) ||
+      parsedPort < 1 ||
+      parsedPort > 65535
+    ) {
+      setSmtpSaveMessage(null);
+      setSmtpErrorMessage("SMTP port must be an integer between 1 and 65535.");
+      return;
+    }
+
+    const optionalString = (raw: string): string | null => {
+      const trimmed = raw.trim();
+      return trimmed === "" ? null : trimmed;
+    };
+
+    const patch: SettingsUpdate = {
+      smtp_host: optionalString(smtpHostValue),
+      smtp_port: parsedPort,
+      smtp_use_tls: smtpUseTlsValue,
+      smtp_username: optionalString(smtpUsernameValue),
+      smtp_from_email: optionalString(smtpFromEmailValue),
+      default_email_to: optionalString(defaultEmailToValue),
+    };
+
+    setIsSavingSmtp(true);
+    setSmtpSaveMessage(null);
+    setSmtpErrorMessage(null);
+    try {
+      await onUpdateSettings(patch);
+      setSmtpHostDraft(null);
+      setSmtpPortDraft(null);
+      setSmtpUseTlsDraft(null);
+      setSmtpUsernameDraft(null);
+      setSmtpFromEmailDraft(null);
+      setDefaultEmailToDraft(null);
+      setSmtpSaveMessage("Email settings saved.");
+    } catch (err) {
+      setSmtpErrorMessage(
+        err instanceof Error ? err.message : "Failed to save email settings.",
+      );
+    } finally {
+      setIsSavingSmtp(false);
     }
   };
 
@@ -575,6 +640,199 @@ function SettingsModalContent({
             <p className="prompt-readonly-text">
               {promptSummary ?? "Loading prompt..."}
             </p>
+          </div>
+
+          <div className="settings-subcard">
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <span className="field-label">Email Export (SMTP)</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <span
+                  className={
+                    settings?.smtp_configured ? "pill pill-accent" : "pill pill-warn"
+                  }
+                >
+                  {settings?.smtp_configured ? "SMTP Ready" : "SMTP Not Configured"}
+                </span>
+                <span
+                  className={
+                    settings?.smtp_password_configured
+                      ? "pill pill-accent"
+                      : "pill pill-warn"
+                  }
+                >
+                  {settings?.smtp_password_configured
+                    ? "Password set (.env)"
+                    : "Set SMTP_PASSWORD in .env"}
+                </span>
+              </div>
+            </div>
+
+            {smtpErrorMessage && (
+              <div className="banner banner-error" role="alert" style={{ marginBottom: 0 }}>
+                <span>{smtpErrorMessage}</span>
+              </div>
+            )}
+
+            <div className="smtp-form-grid">
+              <div className="field-row">
+                <label htmlFor="settings-smtp-host" className="field-label">
+                  SMTP Host
+                </label>
+                <input
+                  id="settings-smtp-host"
+                  type="text"
+                  className="text-input"
+                  value={smtpHostValue}
+                  placeholder="smtp.gmail.com"
+                  disabled={!settings || isSavingSmtp}
+                  onChange={(e) => {
+                    setSmtpHostDraft(e.target.value);
+                    if (smtpSaveMessage) setSmtpSaveMessage(null);
+                  }}
+                />
+              </div>
+
+              <div className="field-row">
+                <label htmlFor="settings-smtp-port" className="field-label">
+                  Port
+                </label>
+                <input
+                  id="settings-smtp-port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  step={1}
+                  className="text-input"
+                  value={smtpPortValue}
+                  placeholder="587"
+                  disabled={!settings || isSavingSmtp}
+                  onChange={(e) => {
+                    setSmtpPortDraft(e.target.value);
+                    if (smtpSaveMessage) setSmtpSaveMessage(null);
+                    if (smtpErrorMessage) setSmtpErrorMessage(null);
+                  }}
+                />
+              </div>
+            </div>
+
+            <label
+              htmlFor="settings-smtp-tls"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                cursor: !settings || isSavingSmtp ? "not-allowed" : "pointer",
+                fontSize: 13,
+                color: "var(--ink)",
+              }}
+            >
+              <input
+                id="settings-smtp-tls"
+                type="checkbox"
+                checked={smtpUseTlsValue}
+                disabled={!settings || isSavingSmtp}
+                style={{ accentColor: "var(--accent)" }}
+                onChange={(e) => {
+                  setSmtpUseTlsDraft(e.target.checked);
+                  if (smtpSaveMessage) setSmtpSaveMessage(null);
+                }}
+              />
+              <span>Use TLS</span>
+            </label>
+
+            <div className="smtp-form-grid">
+              <div className="field-row">
+                <label htmlFor="settings-smtp-username" className="field-label">
+                  Username
+                </label>
+                <input
+                  id="settings-smtp-username"
+                  type="text"
+                  className="text-input"
+                  value={smtpUsernameValue}
+                  placeholder="you@gmail.com"
+                  disabled={!settings || isSavingSmtp}
+                  onChange={(e) => {
+                    setSmtpUsernameDraft(e.target.value);
+                    if (smtpSaveMessage) setSmtpSaveMessage(null);
+                  }}
+                />
+              </div>
+
+              <div className="field-row">
+                <label htmlFor="settings-smtp-from" className="field-label">
+                  From Email
+                </label>
+                <input
+                  id="settings-smtp-from"
+                  type="email"
+                  className="text-input"
+                  value={smtpFromEmailValue}
+                  placeholder="Optional (defaults to Username)"
+                  disabled={!settings || isSavingSmtp}
+                  onChange={(e) => {
+                    setSmtpFromEmailDraft(e.target.value);
+                    if (smtpSaveMessage) setSmtpSaveMessage(null);
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="field-row">
+              <label htmlFor="settings-default-email-to" className="field-label">
+                Default Recipient
+              </label>
+              <input
+                id="settings-default-email-to"
+                type="email"
+                className="text-input"
+                value={defaultEmailToValue}
+                placeholder="you@example.com"
+                disabled={!settings || isSavingSmtp}
+                onChange={(e) => {
+                  setDefaultEmailToDraft(e.target.value);
+                  if (smtpSaveMessage) setSmtpSaveMessage(null);
+                }}
+              />
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <span
+                className="field-help"
+                style={smtpSaveMessage ? { color: "var(--accent)" } : undefined}
+                aria-live="polite"
+              >
+                {isSavingSmtp
+                  ? "Saving..."
+                  : smtpSaveMessage ?? "Password is read only from SMTP_PASSWORD in .env."}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!settings || isSavingSmtp}
+                onClick={() => {
+                  void handleSaveSmtpSettings();
+                }}
+              >
+                {isSavingSmtp ? "Saving..." : "Save Email Settings"}
+              </button>
+            </div>
           </div>
 
           <div className="field-row">
