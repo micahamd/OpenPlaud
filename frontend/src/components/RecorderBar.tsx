@@ -1,3 +1,4 @@
+import { isIosNative } from "../api/client";
 import type { AsrEngine } from "../api/types";
 import { formatDuration } from "../utils/format";
 
@@ -22,6 +23,7 @@ export function RecorderBar({
   onStart,
   onStop,
 }: RecorderBarProps) {
+  const isIos = isIosNative();
   const safeRms = Number.isFinite(levelRms) ? Math.max(0, levelRms) : 0;
   const levelPercent = Math.min(1, Math.sqrt(safeRms) * 2.2) * 100;
   const clampedPercent = Math.max(0, Math.min(100, levelPercent));
@@ -33,7 +35,7 @@ export function RecorderBar({
         style={{
           borderBottom: "none",
           borderTop: "1px solid var(--record)",
-          padding: "12px 14px",
+          padding: "12px 14px calc(12px + env(safe-area-inset-bottom, 0px))",
         }}
         aria-label="Active recording controls"
       >
@@ -116,7 +118,7 @@ export function RecorderBar({
       style={{
         borderBottom: "none",
         borderTop: "1px solid var(--border)",
-        padding: "12px 14px",
+        padding: "12px 14px calc(12px + env(safe-area-inset-bottom, 0px))",
         flexWrap: "nowrap",
       }}
       aria-label="Recording controls"
@@ -165,32 +167,41 @@ export function RecorderBar({
           />
         </button>
 
-        <div
-          className="segmented"
-          role="group"
-          aria-label="Transcription engine"
-        >
-          <button
-            type="button"
-            className={engine === "earlybird" ? "active" : ""}
-            aria-pressed={engine === "earlybird"}
-            disabled={isBusy}
-            onClick={() => onEngineChange("earlybird")}
-            title="Local (Earlybird-29M)"
+        {isIos ? (
+          <span
+            className="pill pill-accent"
+            title="Apple SpeechAnalyzer (On-Device Offline)"
           >
-            Local
-          </button>
-          <button
-            type="button"
-            className={engine === "google_agy" ? "active" : ""}
-            aria-pressed={engine === "google_agy"}
-            disabled={isBusy}
-            onClick={() => onEngineChange("google_agy")}
-            title="Google (Antigravity CLI)"
+            On-Device
+          </span>
+        ) : (
+          <div
+            className="segmented"
+            role="group"
+            aria-label="Transcription engine"
           >
-            Google
-          </button>
-        </div>
+            <button
+              type="button"
+              className={engine === "earlybird" ? "active" : ""}
+              aria-pressed={engine === "earlybird"}
+              disabled={isBusy}
+              onClick={() => onEngineChange("earlybird")}
+              title="Local (Earlybird-29M)"
+            >
+              Local
+            </button>
+            <button
+              type="button"
+              className={engine === "google_agy" ? "active" : ""}
+              aria-pressed={engine === "google_agy"}
+              disabled={isBusy}
+              onClick={() => onEngineChange("google_agy")}
+              title="Google (Antigravity CLI)"
+            >
+              Google
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

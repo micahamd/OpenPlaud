@@ -6,7 +6,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { api } from "./api/client";
+import { api, isIosNative } from "./api/client";
 import type {
   AsrEngine,
   AudioDevice,
@@ -115,7 +115,10 @@ function App() {
   const copiedTimerRef = useRef<number | null>(null);
 
   // Recording / import lifecycle
-  const [engine, setEngine] = useState<AsrEngine>("earlybird");
+  const isIos = isIosNative();
+  const [engine, setEngine] = useState<AsrEngine>(() =>
+    isIosNative() ? "apple_speech" : "earlybird",
+  );
   const [activeRecordingId, setActiveRecordingId] = useState<string | null>(null);
   const [isRecorderBusy, setIsRecorderBusy] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
@@ -1099,6 +1102,15 @@ function App() {
         } else {
           showToast("Polished with Google.", "info");
         }
+      } else if (usedProvider === "apple_foundation") {
+        if (revision && revision.retention_score < 0.85) {
+          showToast(
+            `Polished with Apple Intelligence (${Math.round(revision.retention_score * 100)}% retained). Review diff.`,
+            "warn",
+          );
+        } else {
+          showToast("Polished with Apple Intelligence.", "info");
+        }
       } else if (usedProvider === "local_llm") {
         showToast("Polished with Ollama.", "info");
       } else {
@@ -1155,7 +1167,13 @@ function App() {
         applySelectedDetail(updated, { preserveViewMode: false });
         await refreshList();
         showToast(
-          `Re-transcribing with ${targetEngine === "earlybird" ? "Local" : "Google"}...`,
+          `Re-transcribing with ${
+            targetEngine === "apple_speech"
+              ? "On-Device"
+              : targetEngine === "earlybird"
+                ? "Local"
+                : "Google"
+          }...`,
           "info",
         );
         if (updated.status === "transcribing" || updated.status === "recording") {
@@ -1408,7 +1426,12 @@ function App() {
   }, [selectedRecording]);
 
   const activeProviderLabel = useMemo(() => {
-    const provider = settings?.default_refinement_provider ?? "google_agy";
+    const provider =
+      settings?.default_refinement_provider ??
+      (isIos ? "apple_foundation" : "google_agy");
+    if (provider === "apple_foundation") {
+      return "Apple Intelligence";
+    }
     if (provider === "google_agy") {
       return `Google · ${settings?.agy_model || "gemini-helium-low"}`;
     }
@@ -1418,7 +1441,7 @@ function App() {
         : "Ollama";
     }
     return "Deterministic Stub";
-  }, [settings]);
+  }, [isIos, settings]);
 
   const hasActiveRevision = Boolean(selectedRecording?.active_revision);
   const canOpenSpectrogram =
@@ -1640,49 +1663,75 @@ function App() {
                         gap: 2,
                       }}
                     >
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="btn btn-ghost btn-sm"
-                        style={{ justifyContent: "flex-start", width: "100%" }}
-                        title={
-                          !selectedRecording.has_audio
-                            ? "Audio discarded; cannot re-transcribe"
-                            : undefined
-                        }
-                        disabled={
-                          !selectedRecording.has_audio ||
-                          selectedRecording.status === "recording" ||
-                          selectedRecording.status === "transcribing"
-                        }
-                        onClick={() => {
-                          void handleRetranscribe("earlybird");
-                        }}
-                      >
-                        Re-transcribe Local
-                      </button>
+                      {isIos ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="btn btn-ghost btn-sm"
+                          style={{ justifyContent: "flex-start", width: "100%" }}
+                          title={
+                            !selectedRecording.has_audio
+                              ? "Audio discarded; cannot re-transcribe"
+                              : undefined
+                          }
+                          disabled={
+                            !selectedRecording.has_audio ||
+                            selectedRecording.status === "recording" ||
+                            selectedRecording.status === "transcribing"
+                          }
+                          onClick={() => {
+                            void handleRetranscribe("apple_speech");
+                          }}
+                        >
+                          Re-transcribe On-Device
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="btn btn-ghost btn-sm"
+                            style={{ justifyContent: "flex-start", width: "100%" }}
+                            title={
+                              !selectedRecording.has_audio
+                                ? "Audio discarded; cannot re-transcribe"
+                                : undefined
+                            }
+                            disabled={
+                              !selectedRecording.has_audio ||
+                              selectedRecording.status === "recording" ||
+                              selectedRecording.status === "transcribing"
+                            }
+                            onClick={() => {
+                              void handleRetranscribe("earlybird");
+                            }}
+                          >
+                            Re-transcribe Local
+                          </button>
 
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="btn btn-ghost btn-sm"
-                        style={{ justifyContent: "flex-start", width: "100%" }}
-                        title={
-                          !selectedRecording.has_audio
-                            ? "Audio discarded; cannot re-transcribe"
-                            : undefined
-                        }
-                        disabled={
-                          !selectedRecording.has_audio ||
-                          selectedRecording.status === "recording" ||
-                          selectedRecording.status === "transcribing"
-                        }
-                        onClick={() => {
-                          void handleRetranscribe("google_agy");
-                        }}
-                      >
-                        Re-transcribe Google
-                      </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="btn btn-ghost btn-sm"
+                            style={{ justifyContent: "flex-start", width: "100%" }}
+                            title={
+                              !selectedRecording.has_audio
+                                ? "Audio discarded; cannot re-transcribe"
+                                : undefined
+                            }
+                            disabled={
+                              !selectedRecording.has_audio ||
+                              selectedRecording.status === "recording" ||
+                              selectedRecording.status === "transcribing"
+                            }
+                            onClick={() => {
+                              void handleRetranscribe("google_agy");
+                            }}
+                          >
+                            Re-transcribe Google
+                          </button>
+                        </>
+                      )}
 
                       {hasActiveRevision && (
                         <button

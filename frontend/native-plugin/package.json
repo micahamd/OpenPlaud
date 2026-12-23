@@ -1,0 +1,14 @@
+{
+  "name": "openplaud-native",
+  "version": "0.1.0",
+  "private": true,
+  "capacitor": {
+    "ios": {
+      "src": "ios"
+    }
+  },
+  "files": [
+    "ios/",
+    "Package.swift"
+  ]
+}

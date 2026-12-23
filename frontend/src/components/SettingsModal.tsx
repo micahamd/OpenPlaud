@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { api } from "../api/client";
+import { api, isIosNative } from "../api/client";
 import type {
+  AppleSpeechStatus,
   AsrEngine,
   AudioDevice,
   GoogleAuthStatus,
@@ -61,9 +62,15 @@ function SettingsModalContent({
   onUpdateSettings,
   onRefreshGoogleStatus,
 }: SettingsModalProps) {
+  const isIos = isIosNative();
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isDownloadingSpeechModel, setIsDownloadingSpeechModel] = useState(false);
+  const [speechStatusOverride, setSpeechStatusOverride] =
+    useState<AppleSpeechStatus | null>(null);
+  const [smtpPasswordInput, setSmtpPasswordInput] = useState("");
+  const [isSavingSmtpPassword, setIsSavingSmtpPassword] = useState(false);
   const [localLlmBaseUrlDraft, setLocalLlmBaseUrlDraft] = useState<string | null>(
     null,
   );
@@ -89,7 +96,8 @@ function SettingsModalContent({
   const [smtpErrorMessage, setSmtpErrorMessage] = useState<string | null>(null);
 
   const currentRefinementProvider: RefinementProvider =
-    settings?.default_refinement_provider ?? "google_agy";
+    settings?.default_refinement_provider ??
+    (isIos ? "apple_foundation" : "google_agy");
 
   const localLlmBaseUrl =
     localLlmBaseUrlDraft ??
@@ -164,7 +172,7 @@ function SettingsModalContent({
   }, []);
 
   useEffect(() => {
-    if (currentRefinementProvider !== "google_agy") return;
+    if (isIos || currentRefinementProvider !== "google_agy") return;
     let cancelled = false;
     void api
       .listGoogleModels()
@@ -189,10 +197,10 @@ function SettingsModalContent({
     return () => {
       cancelled = true;
     };
-  }, [currentRefinementProvider]);
+  }, [isIos, currentRefinementProvider]);
 
   useEffect(() => {
-    if (currentRefinementProvider !== "local_llm") return;
+    if (isIos || currentRefinementProvider !== "local_llm") return;
     let cancelled = false;
     void api
       .listOllamaModels()
@@ -218,7 +226,7 @@ function SettingsModalContent({
     return () => {
       cancelled = true;
     };
-  }, [currentRefinementProvider]);
+  }, [isIos, currentRefinementProvider]);
 
   const applyUpdate = async (patch: SettingsUpdate): Promise<boolean> => {
     setIsSaving(true);
@@ -342,6 +350,71 @@ function SettingsModalContent({
     void applyUpdate({ default_input_device: nextDevice });
   };
 
+  const handleDownloadSpeechModel = async () => {
+    if (isDownloadingSpeechModel) return;
+    setIsDownloadingSpeechModel(true);
+    setSaveMessage(null);
+    setErrorMessage(null);
+    try {
+      const status = await api.downloadSpeechModel();
+      setSpeechStatusOverride(status);
+      try {
+        await onUpdateSettings({});
+      } catch {
+        // Keep local speech status override visible if refresh fails.
+      }
+      setSaveMessage(status.installed ? "Speech model ready." : "Speech model status updated.");
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Failed to prepare English speech model.",
+      );
+    } finally {
+      setIsDownloadingSpeechModel(false);
+    }
+  };
+
+  const handleSaveSmtpPassword = async () => {
+    if (!settings || isSavingSmtpPassword || !smtpPasswordInput) return;
+    setIsSavingSmtpPassword(true);
+    setSmtpSaveMessage(null);
+    setSmtpErrorMessage(null);
+    try {
+      await onUpdateSettings({ smtp_password: smtpPasswordInput });
+      setSmtpPasswordInput("");
+      setSmtpSaveMessage("SMTP password saved to Keychain.");
+    } catch (err) {
+      setSmtpErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Failed to save SMTP password.",
+      );
+    } finally {
+      setIsSavingSmtpPassword(false);
+    }
+  };
+
+  const handleClearSmtpPassword = async () => {
+    if (!settings || isSavingSmtpPassword) return;
+    setIsSavingSmtpPassword(true);
+    setSmtpSaveMessage(null);
+    setSmtpErrorMessage(null);
+    try {
+      await onUpdateSettings({ smtp_password: null });
+      setSmtpPasswordInput("");
+      setSmtpSaveMessage("SMTP password cleared from Keychain.");
+    } catch (err) {
+      setSmtpErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Failed to clear SMTP password.",
+      );
+    } finally {
+      setIsSavingSmtpPassword(false);
+    }
+  };
+
   const handleRefreshAuth = async () => {
     setErrorMessage(null);
     try {
@@ -353,7 +426,11 @@ function SettingsModalContent({
     }
   };
 
-  const currentEngine: AsrEngine = settings?.default_asr_engine ?? "earlybird";
+  const effectiveSpeechStatus =
+    speechStatusOverride ?? settings?.apple_speech_status ?? null;
+  const foundationStatus = settings?.apple_foundation_status ?? null;
+  const currentEngine: AsrEngine =
+    settings?.default_asr_engine ?? (isIos ? "apple_speech" : "earlybird");
   const currentAgyModel = settings?.agy_model || DEFAULT_AGY_MODEL;
   const currentOllamaModel = settings?.local_llm_model ?? "";
   const googleModelOptions = googleModels?.models ?? [];
@@ -429,39 +506,98 @@ function SettingsModalContent({
             </div>
           )}
 
-          <div className="field-row">
-            <span className="field-label">Default Transcription Engine</span>
-            <div
-              className="segmented"
-              role="radiogroup"
-              aria-label="Default transcription engine"
-              style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr" }}
-            >
-              <button
-                type="button"
-                role="radio"
-                aria-checked={currentEngine === "earlybird"}
-                className={currentEngine === "earlybird" ? "active" : ""}
-                disabled={!settings || isSaving}
-                onClick={() => handleEngineSelect("earlybird")}
+          {isIos ? (
+            <div className="settings-subcard">
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
               >
-                Local (Earlybird-29M)
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={currentEngine === "google_agy"}
-                className={currentEngine === "google_agy" ? "active" : ""}
-                disabled={!settings || isSaving}
-                onClick={() => handleEngineSelect("google_agy")}
-              >
-                Google (Antigravity CLI)
-              </button>
+                <span className="field-label">
+                  Apple SpeechAnalyzer (On-Device Offline)
+                </span>
+                {effectiveSpeechStatus && (
+                  <span
+                    className={
+                      effectiveSpeechStatus.installed
+                        ? "pill pill-accent"
+                        : "pill pill-warn"
+                    }
+                  >
+                    {effectiveSpeechStatus.installed
+                      ? "Model Installed"
+                      : effectiveSpeechStatus.available
+                        ? "Model Not Installed"
+                        : "Unavailable"}
+                  </span>
+                )}
+              </div>
+              <span className="field-help">
+                {effectiveSpeechStatus?.message ||
+                  "Uses on-device Apple speech recognition to transcribe recordings offline."}
+              </span>
+              {effectiveSpeechStatus?.locale && (
+                <span
+                  className="field-help"
+                  style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}
+                >
+                  Locale: {effectiveSpeechStatus.locale}
+                </span>
+              )}
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!settings || isDownloadingSpeechModel}
+                  onClick={() => {
+                    void handleDownloadSpeechModel();
+                  }}
+                >
+                  {isDownloadingSpeechModel
+                    ? "Preparing..."
+                    : "Prepare / Download English Speech Model"}
+                </button>
+              </div>
             </div>
-            <span className="field-help">
-              Applied to new recordings and imports unless overridden in the recorder bar.
-            </span>
-          </div>
+          ) : (
+            <div className="field-row">
+              <span className="field-label">Default Transcription Engine</span>
+              <div
+                className="segmented"
+                role="radiogroup"
+                aria-label="Default transcription engine"
+                style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr" }}
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={currentEngine === "earlybird"}
+                  className={currentEngine === "earlybird" ? "active" : ""}
+                  disabled={!settings || isSaving}
+                  onClick={() => handleEngineSelect("earlybird")}
+                >
+                  Local (Earlybird-29M)
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={currentEngine === "google_agy"}
+                  className={currentEngine === "google_agy" ? "active" : ""}
+                  disabled={!settings || isSaving}
+                  onClick={() => handleEngineSelect("google_agy")}
+                >
+                  Google (Antigravity CLI)
+                </button>
+              </div>
+              <span className="field-help">
+                Applied to new recordings and imports unless overridden in the recorder bar.
+              </span>
+            </div>
+          )}
 
           <div className="field-row">
             <label htmlFor="settings-refinement-provider" className="field-label">
@@ -476,16 +612,58 @@ function SettingsModalContent({
                 handleRefinementProviderChange(e.target.value as RefinementProvider)
               }
             >
-              <option value="google_agy">Google (Antigravity CLI)</option>
-              <option value="local_llm">Local (Ollama)</option>
-              <option value="stub">Deterministic Stub</option>
+              {isIos ? (
+                <>
+                  <option value="apple_foundation">
+                    Apple Intelligence (FoundationModels)
+                  </option>
+                  <option value="stub">Deterministic Stub</option>
+                </>
+              ) : (
+                <>
+                  <option value="google_agy">Google (Antigravity CLI)</option>
+                  <option value="local_llm">Local (Ollama)</option>
+                  <option value="stub">Deterministic Stub</option>
+                </>
+              )}
             </select>
             <span className="field-help">
               Provider used when clicking Polish with AI on a recording.
             </span>
           </div>
 
-          {currentRefinementProvider === "google_agy" && (
+          {isIos && currentRefinementProvider === "apple_foundation" && (
+            <div className="settings-subcard">
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span className="field-label">Apple Intelligence Status</span>
+                {foundationStatus && (
+                  <span
+                    className={
+                      foundationStatus.available
+                        ? "pill pill-accent"
+                        : "pill pill-warn"
+                    }
+                  >
+                    {foundationStatus.available ? "Available" : "Unavailable"}
+                  </span>
+                )}
+              </div>
+              <span className="field-help">
+                {foundationStatus?.reason ||
+                  "Uses on-device Apple FoundationModels when supported on this device."}
+              </span>
+            </div>
+          )}
+
+          {!isIos && currentRefinementProvider === "google_agy" && (
             <div className="settings-subcard">
               <div className="field-row">
                 <label htmlFor="settings-google-model" className="field-label">
@@ -531,7 +709,7 @@ function SettingsModalContent({
             </div>
           )}
 
-          {currentRefinementProvider === "local_llm" && (
+          {!isIos && currentRefinementProvider === "local_llm" && (
             <div className="settings-subcard">
               <div className="field-row">
                 <div
@@ -674,9 +852,13 @@ function SettingsModalContent({
                       : "pill pill-warn"
                   }
                 >
-                  {settings?.smtp_password_configured
-                    ? "Password set (.env)"
-                    : "Set SMTP_PASSWORD in .env"}
+                  {isIos
+                    ? settings?.smtp_password_configured
+                      ? "Password stored in Keychain"
+                      : "No SMTP password set"
+                    : settings?.smtp_password_configured
+                      ? "Password set (.env)"
+                      : "Set SMTP_PASSWORD in .env"}
                 </span>
               </div>
             </div>
@@ -810,6 +992,57 @@ function SettingsModalContent({
               />
             </div>
 
+            {isIos && (
+              <div className="field-row">
+                <label htmlFor="settings-smtp-password" className="field-label">
+                  SMTP Password (Keychain)
+                </label>
+                <div className="row-inline" style={{ gap: 6, flexWrap: "wrap" }}>
+                  <input
+                    id="settings-smtp-password"
+                    type="password"
+                    className="text-input"
+                    style={{ flex: "1 1 180px", minWidth: 0 }}
+                    autoComplete="new-password"
+                    value={smtpPasswordInput}
+                    placeholder="Enter new SMTP password"
+                    disabled={!settings || isSavingSmtpPassword}
+                    onChange={(e) => {
+                      setSmtpPasswordInput(e.target.value);
+                      if (smtpSaveMessage) setSmtpSaveMessage(null);
+                      if (smtpErrorMessage) setSmtpErrorMessage(null);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={
+                      !settings || isSavingSmtpPassword || !smtpPasswordInput
+                    }
+                    onClick={() => {
+                      void handleSaveSmtpPassword();
+                    }}
+                  >
+                    Save Password
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={
+                      !settings ||
+                      isSavingSmtpPassword ||
+                      !settings.smtp_password_configured
+                    }
+                    onClick={() => {
+                      void handleClearSmtpPassword();
+                    }}
+                  >
+                    Clear Password
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div
               style={{
                 display: "flex",
@@ -824,9 +1057,12 @@ function SettingsModalContent({
                 style={smtpSaveMessage ? { color: "var(--accent)" } : undefined}
                 aria-live="polite"
               >
-                {isSavingSmtp
+                {isSavingSmtp || isSavingSmtpPassword
                   ? "Saving..."
-                  : smtpSaveMessage ?? "Password is read only from SMTP_PASSWORD in .env."}
+                  : smtpSaveMessage ??
+                    (isIos
+                      ? "Stored securely in iOS Keychain; never displayed back."
+                      : "Password is read only from SMTP_PASSWORD in .env.")}
               </span>
               <button
                 type="button"
@@ -890,123 +1126,131 @@ function SettingsModalContent({
                 style={{ marginTop: 3, accentColor: "var(--accent)" }}
                 onChange={(e) => handleLiveCaptionsToggle(e.target.checked)}
               />
-              <span>Show live captions while recording with Local Earlybird-29M</span>
+              <span>
+                {isIos
+                  ? "Show live captions while recording with Apple SpeechAnalyzer"
+                  : "Show live captions while recording with Local Earlybird-29M"}
+              </span>
             </label>
           </div>
 
-          <div className="field-row">
-            <label htmlFor="settings-device-select" className="field-label">
-              Microphone Input Device
-            </label>
-            <select
-              id="settings-device-select"
-              className="select-input"
-              value={currentDeviceValue}
-              disabled={!settings || isSaving}
-              onChange={(e) => handleDeviceChange(e.target.value)}
-            >
-              <option value="">System Default</option>
-              {devices.map((device) => (
-                <option key={device.index} value={String(device.index)}>
-                  {device.name}
-                  {device.is_default ? " (Default)" : ""}
-                </option>
-              ))}
-            </select>
-            {devices.length === 0 && (
-              <span className="field-help">No explicit input devices reported.</span>
-            )}
-          </div>
-
-          <div
-            className="field-row"
-            style={{
-              padding: 12,
-              borderRadius: "var(--radius-sm)",
-              background: "var(--surface-subtle)",
-              border: "1px solid var(--border)",
-              gap: 10,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                flexWrap: "wrap",
-              }}
-            >
-              <span className="field-label">Google Account (agy CLI)</span>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={isRefreshingAuth}
-                onClick={() => {
-                  void handleRefreshAuth();
-                }}
-              >
-                {isRefreshingAuth ? "Checking..." : "Refresh Status"}
-              </button>
-            </div>
-
-            {googleStatus ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <span
-                    className={
-                      googleStatus.available ? "pill pill-accent" : "pill pill-warn"
-                    }
-                  >
-                    {googleStatus.available ? "Available" : "Unavailable"}
-                  </span>
-                  <span
-                    className={
-                      googleStatus.authenticated ? "pill pill-accent" : "pill pill-warn"
-                    }
-                  >
-                    {googleStatus.authenticated ? "Authenticated" : "Not Authenticated"}
-                  </span>
-                  {googleStatus.available && !googleStatus.model_available && (
-                    <span className="pill pill-warn">Model unavailable</span>
-                  )}
-                </div>
-
-                <div style={{ fontSize: 12.5, color: "var(--ink)" }}>
-                  <span style={{ color: "var(--muted)" }}>Model: </span>
-                  <span style={{ fontFamily: "var(--font-mono)" }}>
-                    {googleStatus.model || "—"}
-                  </span>
-                </div>
-
-                {googleStatus.quota_summary && (
-                  <div className="field-help" style={{ color: "var(--ink)" }}>
-                    <span style={{ color: "var(--muted)" }}>Quota: </span>
-                    {googleStatus.quota_summary}
-                  </div>
-                )}
-
-                {googleStatus.executable && (
-                  <div
-                    className="field-help"
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: 11,
-                      wordBreak: "break-all",
-                    }}
-                  >
-                    {googleStatus.executable}
-                  </div>
+          {!isIos && (
+            <>
+              <div className="field-row">
+                <label htmlFor="settings-device-select" className="field-label">
+                  Microphone Input Device
+                </label>
+                <select
+                  id="settings-device-select"
+                  className="select-input"
+                  value={currentDeviceValue}
+                  disabled={!settings || isSaving}
+                  onChange={(e) => handleDeviceChange(e.target.value)}
+                >
+                  <option value="">System Default</option>
+                  {devices.map((device) => (
+                    <option key={device.index} value={String(device.index)}>
+                      {device.name}
+                      {device.is_default ? " (Default)" : ""}
+                    </option>
+                  ))}
+                </select>
+                {devices.length === 0 && (
+                  <span className="field-help">No explicit input devices reported.</span>
                 )}
               </div>
-            ) : (
-              <span className="field-help">
-                {isRefreshingAuth
-                  ? "Checking agy CLI status..."
-                  : "Status not loaded yet. Click Refresh Status to check."}
-              </span>
-            )}
-          </div>
+
+              <div
+                className="field-row"
+                style={{
+                  padding: 12,
+                  borderRadius: "var(--radius-sm)",
+                  background: "var(--surface-subtle)",
+                  border: "1px solid var(--border)",
+                  gap: 10,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span className="field-label">Google Account (agy CLI)</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={isRefreshingAuth}
+                    onClick={() => {
+                      void handleRefreshAuth();
+                    }}
+                  >
+                    {isRefreshingAuth ? "Checking..." : "Refresh Status"}
+                  </button>
+                </div>
+
+                {googleStatus ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span
+                        className={
+                          googleStatus.available ? "pill pill-accent" : "pill pill-warn"
+                        }
+                      >
+                        {googleStatus.available ? "Available" : "Unavailable"}
+                      </span>
+                      <span
+                        className={
+                          googleStatus.authenticated ? "pill pill-accent" : "pill pill-warn"
+                        }
+                      >
+                        {googleStatus.authenticated ? "Authenticated" : "Not Authenticated"}
+                      </span>
+                      {googleStatus.available && !googleStatus.model_available && (
+                        <span className="pill pill-warn">Model unavailable</span>
+                      )}
+                    </div>
+
+                    <div style={{ fontSize: 12.5, color: "var(--ink)" }}>
+                      <span style={{ color: "var(--muted)" }}>Model: </span>
+                      <span style={{ fontFamily: "var(--font-mono)" }}>
+                        {googleStatus.model || "—"}
+                      </span>
+                    </div>
+
+                    {googleStatus.quota_summary && (
+                      <div className="field-help" style={{ color: "var(--ink)" }}>
+                        <span style={{ color: "var(--muted)" }}>Quota: </span>
+                        {googleStatus.quota_summary}
+                      </div>
+                    )}
+
+                    {googleStatus.executable && (
+                      <div
+                        className="field-help"
+                        style={{
+                          fontFamily: "var(--font-mono)",
+                          fontSize: 11,
+                          wordBreak: "break-all",
+                        }}
+                      >
+                        {googleStatus.executable}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <span className="field-help">
+                    {isRefreshingAuth
+                      ? "Checking agy CLI status..."
+                      : "Status not loaded yet. Click Refresh Status to check."}
+                  </span>
+                )}
+              </div>
+            </>
+          )}
         </div>
 
         <div className="modal-footer">

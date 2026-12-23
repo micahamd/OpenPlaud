@@ -67,6 +67,7 @@ export function providerLabel(provider: RevisionProvider | null | undefined): st
     case "stub":
     case "google_agy":
     case "local_llm":
+    case "apple_foundation":
       return "Polished";
     default:
       return "Original";
@@ -79,5 +80,7 @@ export function engineLabel(engine: AsrEngine): string {
       return "Local";
     case "google_agy":
       return "Google";
+    case "apple_speech":
+      return "On-Device";
   }
 }

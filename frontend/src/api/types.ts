@@ -1,8 +1,29 @@
-export type AsrEngine = "earlybird" | "google_agy";
+export type AsrEngine = "earlybird" | "google_agy" | "apple_speech";
 
-export type RefinementProvider = "google_agy" | "stub" | "local_llm";
+export type RefinementProvider =
+  | "google_agy"
+  | "stub"
+  | "local_llm"
+  | "apple_foundation";
 
-export type RevisionProvider = "stub" | "google_agy" | "local_llm" | "manual";
+export type RevisionProvider =
+  | "stub"
+  | "google_agy"
+  | "local_llm"
+  | "apple_foundation"
+  | "manual";
+
+export interface AppleSpeechStatus {
+  available: boolean;
+  installed: boolean;
+  locale: string;
+  message: string;
+}
+
+export interface AppleFoundationStatus {
+  available: boolean;
+  reason: string;
+}
 
 export type RecordingStatus = "recording" | "transcribing" | "ready" | "error";
 
@@ -44,6 +65,8 @@ export interface SettingsData {
   smtp_password_configured: boolean;
   smtp_configured: boolean;
   polish_prompt_summary?: string;
+  apple_speech_status?: AppleSpeechStatus;
+  apple_foundation_status?: AppleFoundationStatus;
 }
 
 export interface ModelOption {
@@ -94,6 +117,7 @@ export interface SettingsUpdate {
   smtp_from_email?: string | null;
   smtp_use_tls?: boolean;
   default_email_to?: string | null;
+  smtp_password?: string | null;
 }
 
 export type ExportVersion = "active" | "raw";

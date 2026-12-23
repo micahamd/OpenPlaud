@@ -120,7 +120,7 @@ textarea:focus-visible,
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 12px 12px 10px;
+  padding: calc(12px + env(safe-area-inset-top, 0px)) 12px 10px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
   min-width: 0;
@@ -365,7 +365,7 @@ textarea:focus-visible,
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 20px;
+  padding: calc(12px + env(safe-area-inset-top, 0px)) 20px 12px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
@@ -432,6 +432,7 @@ textarea:focus-visible,
   overflow-y: auto;
   overflow-x: hidden;
   min-height: 0;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .empty-state {
@@ -465,7 +466,7 @@ textarea:focus-visible,
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 16px;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
@@ -652,7 +653,7 @@ textarea:focus-visible,
 .transcript-container {
   max-width: 68ch;
   margin: 0 auto;
-  padding: 28px 24px 128px;
+  padding: 28px 24px calc(128px + env(safe-area-inset-bottom, 0px));
   font-size: 17px;
   line-height: 1.72;
   color: var(--ink);
@@ -1003,7 +1004,7 @@ textarea:focus-visible,
 .fab-polish-group {
   position: absolute;
   right: 24px;
-  bottom: 24px;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
   z-index: 20;
   display: inline-flex;
   align-items: center;
@@ -1286,7 +1287,7 @@ textarea:focus-visible,
 .toast-container {
   position: fixed;
   left: 50%;
-  bottom: 24px;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   z-index: 60;
   display: flex;
@@ -1383,7 +1384,7 @@ textarea:focus-visible,
   }
 
   .workspace-header {
-    padding: 10px 14px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
   }
 
   .audio-player-bar {
@@ -1395,20 +1396,20 @@ textarea:focus-visible,
   }
 
   .transcript-container {
-    padding: 20px 16px 128px;
+    padding: 20px 16px calc(128px + env(safe-area-inset-bottom, 0px));
     font-size: 16.5px;
   }
 
   .fab-polish-group {
     right: 16px;
-    bottom: 16px;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   }
 }
 
 /* Narrow Mobile Refinements (<= 640px) */
 @media (max-width: 640px) {
   .library-header {
-    padding: 10px 10px 8px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 10px 8px;
     gap: 4px;
   }
 
@@ -1439,7 +1440,7 @@ textarea:focus-visible,
   .workspace-header {
     flex-wrap: wrap !important;
     gap: 8px;
-    padding: 10px 12px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
   }
 
   .workspace-title-group {

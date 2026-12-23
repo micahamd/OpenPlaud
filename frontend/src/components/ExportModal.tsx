@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api/client";
+import { api, isIosNative } from "../api/client";
 import type {
   ExportVersion,
   RecordingDetail,
@@ -88,7 +88,9 @@ function ExportModalContent({
   );
   const [includeTimestamps, setIncludeTimestamps] = useState(false);
   const [preview, setPreview] = useState<PreviewResult | null>(null);
+  const isIos = isIosNative();
   const [copied, setCopied] = useState(false);
+  const [isSharing, setIsSharing] = useState(false);
 
   const [toEmail, setToEmail] = useState(settings?.default_email_to ?? "");
   const [subject, setSubject] = useState(recording.title);
@@ -218,6 +220,27 @@ function ExportModalContent({
       copiedTimerRef.current = null;
     }, COPIED_RESET_MS);
     onNotify("Copied transcript to clipboard.", "success");
+  };
+
+  const handleShareTxt = async () => {
+    if (isSharing) return;
+    setIsSharing(true);
+    try {
+      const res = await api.shareExportTxt(recording.id, {
+        version: effectiveVersion,
+        includeTimestamps,
+      });
+      if (res.shared) {
+        onNotify("Shared transcript file.", "success");
+      }
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : "Failed to share transcript.",
+        "error",
+      );
+    } finally {
+      setIsSharing(false);
+    }
   };
 
   const handleSendEmail = async () => {
@@ -384,13 +407,26 @@ function ExportModalContent({
             >
               {copied ? "Copied" : "Copy Plaintext"}
             </button>
-            <a
-              href={downloadHref}
-              download={previewFilename}
-              className="btn export-download-link"
-            >
-              Download .txt
-            </a>
+            {isIos ? (
+              <button
+                type="button"
+                className="btn"
+                disabled={isPreviewLoading || Boolean(previewError) || isSharing}
+                onClick={() => {
+                  void handleShareTxt();
+                }}
+              >
+                {isSharing ? "Preparing..." : "Share / Save .txt"}
+              </button>
+            ) : (
+              <a
+                href={downloadHref}
+                download={previewFilename}
+                className="btn export-download-link"
+              >
+                Download .txt
+              </a>
+            )}
           </div>
 
           <div className="settings-subcard">
@@ -475,7 +511,9 @@ function ExportModalContent({
             {!smtpConfigured && (
               <div className="banner banner-info" style={{ marginBottom: 0, flexWrap: "wrap" }}>
                 <span>
-                  Configure SMTP in Settings and set SMTP_PASSWORD in .env to send directly.
+                  {isIos
+                    ? "Configure SMTP Host and Password in Settings (stored securely in Keychain) to send directly."
+                    : "Configure SMTP in Settings and set SMTP_PASSWORD in .env to send directly."}
                 </span>
                 {onOpenSettings && (
                   <button
