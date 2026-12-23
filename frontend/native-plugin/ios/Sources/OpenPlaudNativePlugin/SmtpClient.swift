@@ -2,7 +2,7 @@ import Foundation
 
 enum SmtpClient {
     static func validateNoCRLF(_ value: String, fieldName: String) throws {
-        if value.contains("\r") || value.contains("\n") || value.contains("\0") {
+        if value.unicodeScalars.contains(where: { $0 == "\r" || $0 == "\n" || $0 == "\0" }) {
             throw OpenPlaudError.smtpError("Invalid \(fieldName): control characters (CR/LF/NUL) are not allowed.")
         }
     }
