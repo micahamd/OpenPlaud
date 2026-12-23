@@ -37,6 +37,7 @@ final class OpenPlaudCoreService {
     let db: RecordingDatabase
     let userDefaults: UserDefaults
     let keychain: KeychainHelper
+    let earlybirdModelManager: EarlybirdModelManager
 
     private let speechService = SpeechService()
     private let stubRefiner = StubRefinementProvider()
@@ -137,6 +138,7 @@ final class OpenPlaudCoreService {
     private var sessionBoxes: [String: RecordingSessionBox] = [:]
     private var liveSessionStops: [String: () async -> Void] = [:]
     private var lastQueueTask: Task<Void, Never>?
+    private var earlybirdEngine: EarlybirdSwiftEngine?
 
     private func withStateLock<T>(_ body: () throws -> T) rethrows -> T {
         stateLock.lock()
@@ -166,6 +168,7 @@ final class OpenPlaudCoreService {
         self.tmpDir = resolvedBase.appendingPathComponent("tmp", isDirectory: true)
         self.userDefaults = userDefaults
         self.keychain = keychain
+        self.earlybirdModelManager = EarlybirdModelManager(baseURL: resolvedBase)
 
         let fm = FileManager.default
         do {
@@ -392,7 +395,8 @@ final class OpenPlaudCoreService {
             "smtp_configured": smtpConfigured,
             "polish_prompt_summary": OpenPlaudConstants.polishPromptSummary,
             "apple_speech_status": speechStatus.toDictionary(),
-            "apple_foundation_status": foundationStatus.toDictionary()
+            "apple_foundation_status": foundationStatus.toDictionary(),
+            "earlybird_status": earlybirdModelManager.status().toDictionary()
         ]
     }
 
@@ -528,6 +532,49 @@ final class OpenPlaudCoreService {
         try await SpeechService.ensureAssetsInstalled()
     }
 
+    func downloadEarlybirdModel() async throws -> EarlybirdModelStatus {
+        let status = try await earlybirdModelManager.downloadModel()
+        withStateLock {
+            earlybirdEngine = nil
+        }
+        return status
+    }
+
+    func deleteEarlybirdModel() throws -> EarlybirdModelStatus {
+        withStateLock {
+            earlybirdEngine = nil
+        }
+        try earlybirdModelManager.deleteModel()
+        return earlybirdModelManager.status()
+    }
+
+    private func resolveAsrEngine(_ raw: String?) throws -> String {
+        let requested = nonEmpty(raw) ?? defaultAsrEngine
+        if requested == "google_agy" {
+            return "apple_speech"
+        }
+        guard requested == "apple_speech" || requested == "earlybird" else {
+            throw OpenPlaudError.invalidArgument("Unsupported ASR engine on iOS: \(requested)")
+        }
+        return requested
+    }
+
+    private func getOrLoadEarlybirdEngine() throws -> EarlybirdSwiftEngine {
+        guard earlybirdModelManager.status().installed else {
+            throw OpenPlaudError.speechError(
+                "Earlybird-29M model is not installed. Download it in Settings before transcribing."
+            )
+        }
+        if let cached = withStateLock({ earlybirdEngine }) {
+            return cached
+        }
+        let loaded = try EarlybirdSwiftEngine(modelDir: earlybirdModelManager.modelDir)
+        withStateLock {
+            earlybirdEngine = loaded
+        }
+        return loaded
+    }
+
     // MARK: - Recordings CRUD
 
     func listRecordings(query: String? = nil, includeArchived: Bool = false) throws -> [RecordingSummaryRecord] {
@@ -658,13 +705,7 @@ final class OpenPlaudCoreService {
     // MARK: - Recording & Import
 
     func startRecording(title: String? = nil, engine: String? = nil) async throws -> RecordingDetailRecord {
-        let requestedEngine = nonEmpty(engine) ?? defaultAsrEngine
-        let chosenEngine = (requestedEngine == "earlybird" || requestedEngine == "google_agy")
-            ? "apple_speech"
-            : requestedEngine
-        guard chosenEngine == "apple_speech" else {
-            throw OpenPlaudError.invalidArgument("Unsupported ASR engine on iOS: \(requestedEngine)")
-        }
+        let chosenEngine = try resolveAsrEngine(engine)
 
         // Disarm the rolling RAM buffer first so microphone input is free for active recording.
         if rollingBufferService.isArmed {
@@ -1101,13 +1142,7 @@ final class OpenPlaudCoreService {
             throw OpenPlaudError.invalidArgument("Rolling buffer is empty.")
         }
 
-        let requestedEngine = nonEmpty(engine) ?? defaultAsrEngine
-        let chosenEngine = (requestedEngine == "earlybird" || requestedEngine == "google_agy")
-            ? "apple_speech"
-            : requestedEngine
-        guard chosenEngine == "apple_speech" else {
-            throw OpenPlaudError.invalidArgument("Unsupported ASR engine on iOS: \(requestedEngine)")
-        }
+        let chosenEngine = try resolveAsrEngine(engine)
 
         let recTitle = nonEmpty(title) ?? "Rolling Buffer \(Self.defaultRecordingTitle())"
         let summary = try db.createRecording(
@@ -1244,13 +1279,7 @@ final class OpenPlaudCoreService {
             throw OpenPlaudError.invalidArgument("Imported audio file is empty.")
         }
 
-        let requestedEngine = nonEmpty(engine) ?? defaultAsrEngine
-        let chosenEngine = (requestedEngine == "earlybird" || requestedEngine == "google_agy")
-            ? "apple_speech"
-            : requestedEngine
-        guard chosenEngine == "apple_speech" else {
-            throw OpenPlaudError.invalidArgument("Unsupported ASR engine on iOS: \(requestedEngine)")
-        }
+        let chosenEngine = try resolveAsrEngine(engine)
 
         let safeBaseName = URL(fileURLWithPath: filename).lastPathComponent
         let stem = URL(fileURLWithPath: safeBaseName).deletingPathExtension().lastPathComponent
@@ -1325,13 +1354,7 @@ final class OpenPlaudCoreService {
             )
         }
 
-        let requestedEngine = nonEmpty(engine) ?? detail.transcriptionEngine
-        let chosenEngine = (requestedEngine == "earlybird" || requestedEngine == "google_agy")
-            ? "apple_speech"
-            : requestedEngine
-        guard chosenEngine == "apple_speech" else {
-            throw OpenPlaudError.invalidArgument("Unsupported ASR engine on iOS: \(requestedEngine)")
-        }
+        let chosenEngine = try resolveAsrEngine(nonEmpty(engine) ?? detail.transcriptionEngine)
 
         try db.updateRecordingStatus(id: id, status: "transcribing", errorMessage: nil)
         emitGlobalUpdate(recordingId: id, status: "transcribing")
@@ -1390,6 +1413,34 @@ final class OpenPlaudCoreService {
             let resultSegments: [SegmentResultItem]
             if let override = transcribeOverride {
                 resultSegments = try await override(wavURL, asset.durationMs, engineName)
+            } else if engineName == "earlybird" {
+                let engine = try getOrLoadEarlybirdEngine()
+                let primarySegments = try engine.transcribeFile(
+                    wavURL: wavURL,
+                    durationMs: asset.durationMs
+                ) { [weak self] index, total, seg in
+                    self?.emitRecordingEvent(
+                        recordingId: recordingId,
+                        payload: [
+                            "type": "segment",
+                            "index": index,
+                            "total": total,
+                            "text": seg.text,
+                            "start_ms": seg.startMs,
+                            "end_ms": seg.endMs
+                        ]
+                    )
+                }
+                if hybridUncertaintyRouting {
+                    resultSegments = await HybridASRCoordinator.reconcileWithAppleSpeech(
+                        segments: primarySegments,
+                        wavURL: wavURL,
+                        tmpDir: tmpDir,
+                        speechService: speechService
+                    )
+                } else {
+                    resultSegments = primarySegments
+                }
             } else {
                 resultSegments = try await speechService.transcribeFile(
                     wavURL: wavURL,

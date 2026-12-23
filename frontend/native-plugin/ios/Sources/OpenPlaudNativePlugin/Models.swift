@@ -407,6 +407,22 @@ struct AppleSpeechStatus: Equatable {
     }
 }
 
+struct EarlybirdModelStatus: Equatable {
+    var available: Bool
+    var installed: Bool
+    var sizeBytes: Int64
+    var message: String
+
+    func toDictionary() -> [String: Any] {
+        [
+            "available": available,
+            "installed": installed,
+            "size_bytes": sizeBytes,
+            "message": message
+        ]
+    }
+}
+
 struct AppleFoundationStatus: Equatable {
     var available: Bool
     var reason: String

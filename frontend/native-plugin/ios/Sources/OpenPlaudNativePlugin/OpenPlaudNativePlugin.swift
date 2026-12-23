@@ -30,6 +30,8 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "fetchExportTxt", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shareExportTxt", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadSpeechModel", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadEarlybirdModel", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "deleteEarlybirdModel", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "sendExportEmail", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "fetchSpectrogram", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "manualEdit", returnType: CAPPluginReturnPromise),
@@ -176,6 +178,28 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
             } catch {
                 call.reject(error.localizedDescription)
             }
+        }
+    }
+
+    @objc func downloadEarlybirdModel(_ call: CAPPluginCall) {
+        guard let core = requireCore(call) else { return }
+        Task {
+            do {
+                let status = try await core.downloadEarlybirdModel()
+                call.resolve(status.toDictionary())
+            } catch {
+                call.reject(error.localizedDescription)
+            }
+        }
+    }
+
+    @objc func deleteEarlybirdModel(_ call: CAPPluginCall) {
+        guard let core = requireCore(call) else { return }
+        do {
+            let status = try core.deleteEarlybirdModel()
+            call.resolve(status.toDictionary())
+        } catch {
+            call.reject(error.localizedDescription)
         }
     }
 

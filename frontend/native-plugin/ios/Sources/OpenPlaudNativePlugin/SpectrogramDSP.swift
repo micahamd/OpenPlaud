@@ -869,6 +869,22 @@ enum SpectrogramDSP {
 
     // MARK: - Lossless WAV Split & Smart Stitch
 
+    static func sliceWavRange(
+        srcWav: URL,
+        startMs: Int,
+        endMs: Int,
+        outWav: URL
+    ) throws -> WavInfo {
+        let (samples, sr) = try readInt16Samples(url: srcWav)
+        guard !samples.isEmpty, sr > 0 else {
+            throw OpenPlaudError.dspError("Source WAV is empty or has invalid sample rate.")
+        }
+        let s = max(0, min(samples.count - 1, Int((Double(max(0, startMs)) * Double(sr) / 1000.0).rounded())))
+        let e = max(s + 1, min(samples.count, Int((Double(max(startMs, endMs)) * Double(sr) / 1000.0).rounded())))
+        let slice = Array(samples[s..<e])
+        return try writeInt16Wav(url: outWav, samples: slice, sampleRate: sr)
+    }
+
     static func sliceWavLossless(
         srcWav: URL,
         splitMs: Int,
