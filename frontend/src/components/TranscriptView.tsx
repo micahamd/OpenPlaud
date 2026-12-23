@@ -15,6 +15,12 @@ export interface LiveSegment {
   end_ms: number;
 }
 
+export interface LivePartialState {
+  committed: string[];
+  partialText: string;
+  guess: string[];
+}
+
 export interface TranscriptViewProps {
   recording: RecordingDetail;
   viewMode: "raw" | "refined" | "diff";
@@ -23,6 +29,8 @@ export interface TranscriptViewProps {
   splitMode: boolean;
   splitMs: number;
   liveSegments: LiveSegment[];
+  livePartial?: LivePartialState | null;
+  liveCaptionsEnabled?: boolean;
   onSeekAndPlay: (ms: number) => void;
   onSelectSplitMs: (ms: number) => void;
   onSaveManualEdit: (segmentEdits: Record<string, string>) => Promise<void>;
@@ -62,6 +70,8 @@ export function TranscriptView({
   splitMode,
   splitMs,
   liveSegments,
+  livePartial = null,
+  liveCaptionsEnabled = false,
   onSeekAndPlay,
   onSelectSplitMs,
   onSaveManualEdit,
@@ -168,19 +178,72 @@ export function TranscriptView({
   };
 
   if (recording.status === "recording") {
+    const committed = (livePartial?.committed ?? []).filter(
+      (line) => line.trim().length > 0,
+    );
+    const partialText = livePartial?.partialText.trim() ?? "";
+    const guessWords = (livePartial?.guess ?? []).filter(
+      (word) => word.trim().length > 0,
+    );
+    const hasLiveContent =
+      committed.length > 0 || partialText.length > 0 || guessWords.length > 0;
+
+    if (hasLiveContent) {
+      return (
+        <div className="transcript-container" role="status" aria-live="polite">
+          <div style={{ marginBottom: 18 }}>
+            <span className="live-caption-pill">
+              <span className="record-dot pulsing" aria-hidden="true" />
+              Live captions active
+            </span>
+          </div>
+
+          {committed.map((utterance, idx) => (
+            <p
+              key={`live-committed-${idx}`}
+              style={{ margin: "0 0 16px", color: "var(--ink)" }}
+            >
+              {utterance}
+            </p>
+          ))}
+
+          {(partialText.length > 0 || guessWords.length > 0) && (
+            <p style={{ margin: 0 }}>
+              {partialText.length > 0 && (
+                <span className="live-partial-text">{partialText}</span>
+              )}
+              {guessWords.length > 0 && (
+                <>
+                  {partialText.length > 0 ? " " : null}
+                  <span className="live-guess-text">
+                    {guessWords.join(" ")}
+                  </span>
+                </>
+              )}
+            </p>
+          )}
+        </div>
+      );
+    }
+
     return (
-      <div className="transcript-container">
-        <div className="banner banner-info" role="status">
+      <div className="transcript-container" role="status" aria-live="polite">
+        <div className="banner banner-info">
           <div className="row-inline">
             <span className="record-dot pulsing" aria-hidden="true" />
             <span>
-              <strong>Recording audio...</strong>{" "}
+              <strong>Listening...</strong>{" "}
               {recording.total_duration_ms > 0
                 ? `${formatDuration(recording.total_duration_ms)} elapsed`
                 : "Stop when you are ready to transcribe."}
             </span>
           </div>
         </div>
+        <p style={{ color: "var(--muted)", fontSize: 15, margin: 0 }}>
+          {liveCaptionsEnabled
+            ? "Live captions will appear here as you speak."
+            : "Live captions are off. Enable them in Settings to see words as you speak."}
+        </p>
       </div>
     );
   }

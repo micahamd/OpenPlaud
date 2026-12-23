@@ -5,6 +5,7 @@ import type {
   HealthData,
   RecordingDetail,
   RecordingSummary,
+  RefinementProvider,
   SettingsData,
   SettingsUpdate,
   SpectrogramData,
@@ -101,11 +102,23 @@ export const api = {
     if (Object.prototype.hasOwnProperty.call(updates, "default_asr_engine")) {
       payload.default_asr_engine = updates.default_asr_engine;
     }
+    if (Object.prototype.hasOwnProperty.call(updates, "default_refinement_provider")) {
+      payload.default_refinement_provider = updates.default_refinement_provider;
+    }
     if (Object.prototype.hasOwnProperty.call(updates, "default_input_device")) {
       payload.default_input_device = updates.default_input_device;
     }
     if (Object.prototype.hasOwnProperty.call(updates, "agy_model")) {
       payload.agy_model = updates.agy_model;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, "live_transcription_enabled")) {
+      payload.live_transcription_enabled = updates.live_transcription_enabled;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, "local_llm_base_url")) {
+      payload.local_llm_base_url = updates.local_llm_base_url;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, "local_llm_model")) {
+      payload.local_llm_model = updates.local_llm_model;
     }
     return requestJson<SettingsData>("/api/settings", jsonInit("PATCH", payload));
   },
@@ -264,13 +277,11 @@ export const api = {
     );
   },
 
-  refine(
-    id: string,
-    provider: "stub" | "google_agy" | "local_llm" = "stub",
-  ): Promise<RecordingDetail> {
+  refine(id: string, provider?: RefinementProvider): Promise<RecordingDetail> {
+    const body = provider !== undefined ? { provider } : {};
     return requestJson<RecordingDetail>(
       `/api/recordings/${encodeURIComponent(id)}/refine`,
-      jsonInit("POST", { provider }),
+      jsonInit("POST", body),
     );
   },
 

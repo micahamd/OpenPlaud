@@ -167,9 +167,10 @@ def test_full_earlybird_lifecycle_edit_refine_split_stitch(tmp_path: Path) -> No
         assert reverted["active_revision_id"] is None
         assert reverted["active_text"] == orig_raw
 
-        # Phase 3 providers return 501 clearly.
-        r_501 = client.post(f"/api/recordings/{rec_id}/refine", json={"provider": "google_agy"})
-        assert r_501.status_code == 501
+        # Unconfigured local_llm refine returns HTTP 400 clearly.
+        r_400 = client.post(f"/api/recordings/{rec_id}/refine", json={"provider": "local_llm"})
+        assert r_400.status_code == 400, r_400.text
+        assert "local model" in r_400.json()["detail"].lower()
 
         # 4. Stub refine -> provider="stub", retention_score >= 0.95, raw_text immutable.
         r_ref = client.post(f"/api/recordings/{rec_id}/refine", json={"provider": "stub"})

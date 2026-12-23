@@ -3,9 +3,12 @@ import type {
   AsrEngine,
   AudioDevice,
   GoogleAuthStatus,
+  RefinementProvider,
   SettingsData,
   SettingsUpdate,
 } from "../api/types";
+
+const DEFAULT_LOCAL_LLM_BASE_URL = "http://127.0.0.1:11434";
 
 export interface SettingsModalProps {
   open: boolean;
@@ -37,6 +40,17 @@ function SettingsModalContent({
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [localLlmBaseUrlDraft, setLocalLlmBaseUrlDraft] = useState<string | null>(
+    null,
+  );
+  const [localLlmModelDraft, setLocalLlmModelDraft] = useState<string | null>(
+    null,
+  );
+
+  const localLlmBaseUrl =
+    localLlmBaseUrlDraft ??
+    (settings?.local_llm_base_url || DEFAULT_LOCAL_LLM_BASE_URL);
+  const localLlmModel = localLlmModelDraft ?? (settings?.local_llm_model ?? "");
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -48,17 +62,19 @@ function SettingsModalContent({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
 
-  const applyUpdate = async (patch: SettingsUpdate) => {
+  const applyUpdate = async (patch: SettingsUpdate): Promise<boolean> => {
     setIsSaving(true);
     setSaveMessage(null);
     setErrorMessage(null);
     try {
       await onUpdateSettings(patch);
       setSaveMessage("Saved");
+      return true;
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : "Failed to save settings.",
       );
+      return false;
     } finally {
       setIsSaving(false);
     }
@@ -67,6 +83,30 @@ function SettingsModalContent({
   const handleEngineSelect = (engine: AsrEngine) => {
     if (!settings || settings.default_asr_engine === engine) return;
     void applyUpdate({ default_asr_engine: engine });
+  };
+
+  const handleRefinementProviderChange = (provider: RefinementProvider) => {
+    if (!settings || settings.default_refinement_provider === provider) return;
+    void applyUpdate({ default_refinement_provider: provider });
+  };
+
+  const handleSaveLocalLlm = async () => {
+    if (!settings || isSaving) return;
+    const trimmedBaseUrl = localLlmBaseUrl.trim() || DEFAULT_LOCAL_LLM_BASE_URL;
+    const trimmedModel = localLlmModel.trim();
+    const ok = await applyUpdate({
+      local_llm_base_url: trimmedBaseUrl,
+      local_llm_model: trimmedModel || null,
+    });
+    if (ok) {
+      setLocalLlmBaseUrlDraft(null);
+      setLocalLlmModelDraft(null);
+    }
+  };
+
+  const handleLiveCaptionsToggle = (enabled: boolean) => {
+    if (!settings || settings.live_transcription_enabled === enabled) return;
+    void applyUpdate({ live_transcription_enabled: enabled });
   };
 
   const handleDeviceChange = (rawValue: string) => {
@@ -87,6 +127,9 @@ function SettingsModalContent({
   };
 
   const currentEngine: AsrEngine = settings?.default_asr_engine ?? "earlybird";
+  const currentRefinementProvider: RefinementProvider =
+    settings?.default_refinement_provider ?? "google_agy";
+  const liveCaptionsEnabled = settings?.live_transcription_enabled ?? false;
   const currentDeviceValue =
     settings?.default_input_device === null ||
     settings?.default_input_device === undefined
@@ -176,6 +219,109 @@ function SettingsModalContent({
             <span className="field-help">
               Applied to new recordings and imports unless overridden in the recorder bar.
             </span>
+          </div>
+
+          <div className="field-row">
+            <label htmlFor="settings-refinement-provider" className="field-label">
+              &ldquo;Polish with AI&rdquo; Provider
+            </label>
+            <select
+              id="settings-refinement-provider"
+              className="select-input"
+              value={currentRefinementProvider}
+              disabled={!settings || isSaving}
+              onChange={(e) =>
+                handleRefinementProviderChange(e.target.value as RefinementProvider)
+              }
+            >
+              <option value="google_agy">Google (Antigravity CLI)</option>
+              <option value="stub">Deterministic Stub</option>
+              <option value="local_llm">Local LLM (future)</option>
+            </select>
+            <span className="field-help">
+              Provider used when clicking Polish with AI on a recording.
+            </span>
+          </div>
+
+          {settings?.default_refinement_provider === "local_llm" && (
+            <div
+              className="field-row"
+              style={{
+                padding: 12,
+                borderRadius: "var(--radius-sm)",
+                background: "var(--surface-subtle)",
+                border: "1px solid var(--border)",
+                gap: 10,
+              }}
+            >
+              <div className="field-row">
+                <label htmlFor="settings-local-llm-url" className="field-label">
+                  Local LLM Base URL
+                </label>
+                <input
+                  id="settings-local-llm-url"
+                  type="url"
+                  className="text-input"
+                  value={localLlmBaseUrl}
+                  placeholder={DEFAULT_LOCAL_LLM_BASE_URL}
+                  disabled={isSaving}
+                  onChange={(e) => setLocalLlmBaseUrlDraft(e.target.value)}
+                />
+              </div>
+
+              <div className="field-row">
+                <label htmlFor="settings-local-llm-model" className="field-label">
+                  Local LLM Model Name
+                </label>
+                <input
+                  id="settings-local-llm-model"
+                  type="text"
+                  className="text-input"
+                  value={localLlmModel}
+                  placeholder="llama3.2:3b"
+                  disabled={isSaving}
+                  onChange={(e) => setLocalLlmModelDraft(e.target.value)}
+                />
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={isSaving}
+                  onClick={() => {
+                    void handleSaveLocalLlm();
+                  }}
+                >
+                  Save Local LLM
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="field-row">
+            <span className="field-label">Live In-Vivo Captions</span>
+            <label
+              htmlFor="settings-live-captions"
+              style={{
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 8,
+                cursor: !settings || isSaving ? "not-allowed" : "pointer",
+                fontSize: 13,
+                color: "var(--ink)",
+              }}
+            >
+              <input
+                id="settings-live-captions"
+                type="checkbox"
+                checked={liveCaptionsEnabled}
+                disabled={!settings || isSaving}
+                style={{ marginTop: 3, accentColor: "var(--accent)" }}
+                onChange={(e) => handleLiveCaptionsToggle(e.target.checked)}
+              />
+              <span>Show live captions while recording with Local Earlybird-29M</span>
+            </label>
           </div>
 
           <div className="field-row">

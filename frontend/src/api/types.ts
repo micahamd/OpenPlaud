@@ -1,5 +1,7 @@
 export type AsrEngine = "earlybird" | "google_agy";
 
+export type RefinementProvider = "google_agy" | "stub" | "local_llm";
+
 export type RevisionProvider = "stub" | "google_agy" | "local_llm" | "manual";
 
 export type RecordingStatus = "recording" | "transcribing" | "ready" | "error";
@@ -21,6 +23,7 @@ export interface AudioDevice {
 
 export interface SettingsData {
   default_asr_engine: AsrEngine;
+  default_refinement_provider: RefinementProvider;
   default_input_device: number | null;
   agy_model: string;
   agy_executable: string | null;
@@ -28,12 +31,19 @@ export interface SettingsData {
   vad_min_silence_ms: number;
   vad_speech_pad_ms: number;
   vad_max_segment_ms: number;
+  live_transcription_enabled: boolean;
+  local_llm_base_url: string;
+  local_llm_model: string | null;
 }
 
 export interface SettingsUpdate {
   default_asr_engine?: AsrEngine;
+  default_refinement_provider?: RefinementProvider;
   default_input_device?: number | null;
   agy_model?: string;
+  live_transcription_enabled?: boolean;
+  local_llm_base_url?: string;
+  local_llm_model?: string | null;
 }
 
 export interface GoogleAuthStatus {
@@ -175,9 +185,18 @@ export interface SplitResponse {
   part2: RecordingDetail;
 }
 
+export interface LivePartialWsEvent {
+  type: "live_partial";
+  utterance_index: number;
+  committed: string[];
+  partial_text: string;
+  guess: string[];
+}
+
 export type WsEvent =
   | { type: "level"; rms: number; peak: number; elapsed_ms: number }
   | { type: "status"; status: RecordingStatus; segments_total: number }
+  | LivePartialWsEvent
   | {
       type: "segment";
       index: number;

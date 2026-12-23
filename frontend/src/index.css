@@ -637,6 +637,36 @@ textarea:focus-visible,
   text-decoration: line-through;
 }
 
+/* Live In-Vivo Captions */
+.live-caption-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+}
+
+.live-caption-pill .record-dot {
+  width: 7px;
+  height: 7px;
+}
+
+.live-partial-text {
+  color: var(--ink);
+}
+
+.live-guess-text {
+  color: var(--muted);
+  font-style: italic;
+  opacity: 0.85;
+}
+
 /* Status / Warning Banners */
 .banner {
   display: flex;

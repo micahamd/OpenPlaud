@@ -24,7 +24,11 @@ import { LibraryView } from "./components/LibraryView";
 import { SettingsModal } from "./components/SettingsModal";
 import { SpectrogramEditor } from "./components/SpectrogramEditor";
 import { StitchModal, type StitchPayload } from "./components/StitchModal";
-import { TranscriptView, type LiveSegment } from "./components/TranscriptView";
+import {
+  TranscriptView,
+  type LivePartialState,
+  type LiveSegment,
+} from "./components/TranscriptView";
 import { providerLabel } from "./utils/format";
 
 type Theme = "light" | "dark";
@@ -112,6 +116,7 @@ function App() {
   const [elapsedMs, setElapsedMs] = useState(0);
   const [levelRms, setLevelRms] = useState(0);
   const [liveSegments, setLiveSegments] = useState<LiveSegment[]>([]);
+  const [livePartial, setLivePartial] = useState<LivePartialState | null>(null);
 
   // Audio playback
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -384,6 +389,7 @@ function App() {
       }
       if (selectedIdRef.current === recordingId) {
         setLiveSegments([]);
+        setLivePartial(null);
         await fetchRecordingDetail(recordingId, { preserveViewMode: false });
       }
       await refreshList();
@@ -469,9 +475,22 @@ function App() {
                     ? { ...prev, status: ev.status }
                     : prev,
                 );
+                if (ev.status !== "recording") {
+                  setLivePartial(null);
+                }
               }
               if (ev.status === "transcribing") {
                 void refreshList();
+              }
+              break;
+            }
+            case "live_partial": {
+              if (selectedIdRef.current === recordingId) {
+                setLivePartial({
+                  committed: ev.committed,
+                  partialText: ev.partial_text,
+                  guess: ev.guess,
+                });
               }
               break;
             }
@@ -526,6 +545,7 @@ function App() {
       setSplitMode(false);
       setMobileView("note");
       setLiveSegments([]);
+      setLivePartial(null);
 
       if (id === selectedIdRef.current && selectedRecording?.id === id) {
         return;
@@ -573,6 +593,7 @@ function App() {
     setIsEditing(false);
     setSplitMode(false);
     setLiveSegments([]);
+    setLivePartial(null);
     setElapsedMs(0);
     setLevelRms(0);
 
@@ -613,6 +634,7 @@ function App() {
       setActiveRecordingId(null);
       setLevelRms(0);
       setElapsedMs(0);
+      setLivePartial(null);
       if (selectedIdRef.current === recId) {
         applySelectedDetail(updated, { preserveViewMode: false });
       }
@@ -660,6 +682,7 @@ function App() {
       setIsEditing(false);
       setSplitMode(false);
       setLiveSegments([]);
+      setLivePartial(null);
 
       try {
         const rec = await api.importRecording(file, { engine });
@@ -958,20 +981,36 @@ function App() {
     [isSavingEdit, refreshList, selectedRecording, showToast],
   );
 
-  // Polish (stub)
+  // Polish with configured refinement provider
   const handlePolish = useCallback(async () => {
     const rec = selectedRecording;
     if (!rec || isPolishing || rec.status !== "ready") return;
     setIsPolishing(true);
+    const requestedProvider = settings?.default_refinement_provider;
     try {
-      const updated = await api.refine(rec.id, "stub");
+      const updated = await api.refine(rec.id, requestedProvider);
       if (!mountedRef.current) return;
       if (selectedIdRef.current === rec.id) {
         setSelectedRecording(updated);
         setViewMode("refined");
       }
       await refreshList();
-      showToast("Polished transcript ready (stub preview).", "info");
+      const revision = updated.active_revision;
+      const usedProvider = revision?.provider ?? requestedProvider ?? "stub";
+      if (usedProvider === "google_agy") {
+        if (revision && revision.retention_score < 0.85) {
+          showToast(
+            `Polished with Google (${Math.round(revision.retention_score * 100)}% retained). Review diff.`,
+            "warn",
+          );
+        } else {
+          showToast("Polished with Google.", "info");
+        }
+      } else if (usedProvider === "local_llm") {
+        showToast("Polished with Local LLM.", "info");
+      } else {
+        showToast("Polished with Stub.", "info");
+      }
     } catch (err) {
       showToast(errorMessage(err, "Failed to polish transcript."), "error");
     } finally {
@@ -979,7 +1018,13 @@ function App() {
         setIsPolishing(false);
       }
     }
-  }, [isPolishing, refreshList, selectedRecording, showToast]);
+  }, [
+    isPolishing,
+    refreshList,
+    selectedRecording,
+    settings?.default_refinement_provider,
+    showToast,
+  ]);
 
   // Revert to raw (keeps revision history intact)
   const handleRevertToRaw = useCallback(async () => {
@@ -1010,6 +1055,7 @@ function App() {
       setIsEditing(false);
       setSplitMode(false);
       setLiveSegments([]);
+      setLivePartial(null);
       try {
         const updated = await api.retranscribeRecording(rec.id, targetEngine);
         if (!mountedRef.current) return;
@@ -1071,6 +1117,8 @@ function App() {
       setTitleDraft("");
       setIsEditing(false);
       setSplitMode(false);
+      setLiveSegments([]);
+      setLivePartial(null);
       setMobileView("library");
       setSelectedForStitch((prev) => prev.filter((item) => item !== rec.id));
       await refreshList();
@@ -1484,6 +1532,8 @@ function App() {
                 splitMode={splitMode}
                 splitMs={splitMs}
                 liveSegments={liveSegments}
+                livePartial={livePartial}
+                liveCaptionsEnabled={settings?.live_transcription_enabled ?? false}
                 onSeekAndPlay={handleSeekAndPlay}
                 onSelectSplitMs={setSplitMs}
                 onSaveManualEdit={handleSaveManualEdit}
