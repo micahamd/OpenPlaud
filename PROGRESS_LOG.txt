@@ -21,6 +21,7 @@ Phase 2: Frontend Workspace, Editing, Split, and Smart Stitching - VERIFIED
 Phase 3: Polish with AI and Refinement Revisions - VERIFIED
 Phase 3.5: Polish Prompt, Model Discovery, Delete, Split Naming, and Concurrency - VERIFIED
 Phase 4: Export Workflows - VERIFIED
+Phase 4.5: Auto-Discard Audio Policy, Spectrogram Split/Stitch, and Library Refresh - VERIFIED
 Phase 5: iPhone and Cross-Platform Migration - PENDING
 
 CHRONOLOGICAL LOG
@@ -117,3 +118,21 @@ CHRONOLOGICAL LOG
     - Mobile 390x844: zero horizontal overflow and zero clipping; exact symmetric .workspace-header button layout (Copy 12..130, Export 136..254, Edit 260..378, More 348..378) all PASS
     - Console errors: 0; HTTP >= 400 requests: 0.
   Phase 4 Cross-Check: All Phase 4 acceptance criteria are VERIFIED.
+2026-12-23T18:00:00+12:00 - Phase 4.5 completed (VERIFIED). Auto-discard audio policy (default ON), idempotent SQLite migration for audio_discarded and spectrogram_path, OPSP spectrogram slice and stitch, spectrogram-only and mixed split/stitch, POST /api/recordings/refresh-states, Refresh icon button with dynamic irreversibility tooltip, Audio badge, audio-discarded UI states, Phase 4.5 test suite, and live browser verification completed.
+  Git Checkpoints: 9c14cc8 (Slice 4.5A backend auto_discard_audio default ON, idempotent SQLite migration audio_discarded/spectrogram_path, OPSP slice/stitch, spectrogram-only + mixed split/stitch, POST /api/recordings/refresh-states) and c5205d2 (Slices 4.5B and 4.5C frontend toggle, Refresh icon button + dynamic irreversibility tooltip, Audio badge, audio-discarded UI states, and Phase 4.5 tests).
+  Note: repo-root .env.example was removed outside agent edits (user configured real local .env, untouched and git-ignored).
+  Frontend Verification: npx tsc -p tsconfig.app.json --noEmit exit 0; npx oxlint src/ 0 warnings and 0 errors across all 16 files; npm run build exit 0 (174 ms, index-CRHStsrh.css 21.32 kB, index-rWo89wX3.js 316.87 kB).
+  Backend Full Test Suite: pytest -v passed 35/35 in 197.58 s (0 failures, 0 skipped, 2 upstream silero_vad DeprecationWarnings):
+    - test_default_auto_discard_deletes_wav_and_keeps_spectrogram PASSED
+    - test_failed_transcription_retains_audio_even_when_auto_discard_on PASSED
+    - test_spectrogram_only_split_and_stitch_and_mixed_stitch PASSED
+    - test_refresh_states_irreversible_workflow PASSED
+    - test_idempotent_sqlite_migration_from_legacy_schema PASSED
+    - All 30 Phase 1-4 tests PASSED (with test_phase4_export.py isolated via _env_file=None from user .env).
+  Live Browser Verification on http://127.0.0.1:8765 (isolated temp DATA_DIR cleaned up afterward):
+    - Library Audio badge shown on Earlier Retained Note and absent on Auto Discarded Note: PASS
+    - Auto Discarded Note slim status bar, 0 /audio 404 requests, spectrogram canvas rendered (3 speech bands), Play 2s before/after hidden, split_1/split_2 created cleanly: PASS
+    - Settings toggle ON -> Refresh irreversibility tooltip -> Refresh discarded audio from Earlier Retained Note and removed Audio badge while preserving text -> toggle OFF -> Refresh confirmed irreversibility: PASS
+    - Mobile 390x844 Library header with Refresh icon button fit cleanly (right edge 380/390 px, zero overflow): PASS
+    - Console errors: 0; HTTP >= 400 requests: 0.
+  Phase 4.5 Cross-Check: All Phase 4.5 acceptance criteria are VERIFIED.
