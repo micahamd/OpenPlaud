@@ -299,12 +299,7 @@ final class AudioRecorderService {
     private func configureAudioSessionForRecording() throws {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        var options: AVAudioSession.CategoryOptions = [.defaultToSpeaker]
-        if #available(iOS 26.0, *) {
-            options.insert(.allowBluetoothHFP)
-        } else {
-            options.insert(.allowBluetooth)
-        }
+        let options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothHFP]
         do {
             try session.setCategory(.playAndRecord, mode: .default, options: options)
             try session.setPreferredSampleRate(Double(OpenPlaudConstants.sampleRate))

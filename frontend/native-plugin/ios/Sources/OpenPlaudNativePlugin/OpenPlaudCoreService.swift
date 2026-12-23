@@ -48,6 +48,12 @@ final class OpenPlaudCoreService {
     private var liveSessionStops: [String: () async -> Void] = [:]
     private var lastQueueTask: Task<Void, Never>?
 
+    private func withStateLock<T>(_ body: () throws -> T) rethrows -> T {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return try body()
+    }
+
     init(
         baseURL: URL? = nil,
         userDefaults: UserDefaults = .standard,
@@ -401,11 +407,12 @@ final class OpenPlaudCoreService {
     }
 
     func deleteRecording(id: String) async throws {
-        stateLock.lock()
-        let activeRecorder = recorders.removeValue(forKey: id)
-        recorderAssets.removeValue(forKey: id)
-        let stopLive = liveSessionStops.removeValue(forKey: id)
-        stateLock.unlock()
+        let (activeRecorder, stopLive): (AudioRecorderService?, (() async -> Void)?) = withStateLock {
+            let activeRecorder = recorders.removeValue(forKey: id)
+            recorderAssets.removeValue(forKey: id)
+            let stopLive = liveSessionStops.removeValue(forKey: id)
+            return (activeRecorder, stopLive)
+        }
 
         if let recorder = activeRecorder {
             _ = try? recorder.stop()
@@ -552,13 +559,13 @@ final class OpenPlaudCoreService {
             throw error
         }
 
-        stateLock.lock()
-        recorders[recId] = recorder
-        recorderAssets[recId] = assetId
-        if let stopLive = stopLiveClosure {
-            liveSessionStops[recId] = stopLive
+        withStateLock {
+            recorders[recId] = recorder
+            recorderAssets[recId] = assetId
+            if let stopLive = stopLiveClosure {
+                liveSessionStops[recId] = stopLive
+            }
         }
-        stateLock.unlock()
 
         emitGlobalUpdate(recordingId: recId, status: "recording")
         return try getRecordingDetail(id: recId)
@@ -567,11 +574,12 @@ final class OpenPlaudCoreService {
     func stopRecording(id: String, runSync: Bool = false) async throws -> RecordingDetailRecord {
         let detail = try getRecordingDetail(id: id)
 
-        stateLock.lock()
-        let activeRecorder = recorders.removeValue(forKey: id)
-        let savedAssetId = recorderAssets.removeValue(forKey: id)
-        let stopLive = liveSessionStops.removeValue(forKey: id)
-        stateLock.unlock()
+        let (activeRecorder, savedAssetId, stopLive): (AudioRecorderService?, String?, (() async -> Void)?) = withStateLock {
+            let activeRecorder = recorders.removeValue(forKey: id)
+            let savedAssetId = recorderAssets.removeValue(forKey: id)
+            let stopLive = liveSessionStops.removeValue(forKey: id)
+            return (activeRecorder, savedAssetId, stopLive)
+        }
 
         guard let recorder = activeRecorder else {
             if let stopLive = stopLive {
@@ -744,17 +752,17 @@ final class OpenPlaudCoreService {
             return
         }
 
-        stateLock.lock()
-        let previousTask = lastQueueTask
-        let newTask = Task { [weak self] in
-            if let previousTask = previousTask {
-                await previousTask.value
+        withStateLock {
+            let previousTask = lastQueueTask
+            let newTask = Task { [weak self] in
+                if let previousTask = previousTask {
+                    await previousTask.value
+                }
+                guard let self = self else { return }
+                await self.runTranscription(recordingId: recordingId, asset: asset, engineName: engineName)
             }
-            guard let self = self else { return }
-            await self.runTranscription(recordingId: recordingId, asset: asset, engineName: engineName)
+            lastQueueTask = newTask
         }
-        lastQueueTask = newTask
-        stateLock.unlock()
     }
 
     func runTranscription(

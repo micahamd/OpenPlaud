@@ -1122,7 +1122,7 @@ final class RecordingDatabase {
             try withTransactionUnsafe {
                 let exists = try scalarIntUnsafe(
                     "SELECT COUNT(*) FROM recordings WHERE id = ?;"
-                ) { bindText($0, 1, recordingId) }
+                ) { self.bindText($0, 1, recordingId) }
                 guard exists > 0 else {
                     throw OpenPlaudError.notFound("Recording not found: \(recordingId)")
                 }
@@ -1282,7 +1282,7 @@ final class RecordingDatabase {
             return try withTransactionUnsafe {
                 let recExists = try scalarIntUnsafe(
                     "SELECT COUNT(*) FROM recordings WHERE id = ?;"
-                ) { bindText($0, 1, recordingId) }
+                ) { self.bindText($0, 1, recordingId) }
                 guard recExists > 0 else {
                     throw OpenPlaudError.notFound("Recording not found: \(recordingId)")
                 }
@@ -1291,8 +1291,8 @@ final class RecordingDatabase {
                     let parentExists = try scalarIntUnsafe(
                         "SELECT COUNT(*) FROM refinement_revisions WHERE id = ? AND recording_id = ?;"
                     ) {
-                        bindText($0, 1, parentId)
-                        bindText($0, 2, recordingId)
+                        self.bindText($0, 1, parentId)
+                        self.bindText($0, 2, recordingId)
                     }
                     guard parentExists > 0 else {
                         throw OpenPlaudError.invalidArgument(
@@ -1370,7 +1370,7 @@ final class RecordingDatabase {
             return try withTransactionUnsafe {
                 let exists = try scalarIntUnsafe(
                     "SELECT COUNT(*) FROM recordings WHERE id = ?;"
-                ) { bindText($0, 1, id) }
+                ) { self.bindText($0, 1, id) }
                 guard exists > 0 else {
                     throw OpenPlaudError.notFound("Recording not found: \(id)")
                 }
@@ -1379,8 +1379,8 @@ final class RecordingDatabase {
                     let revExists = try scalarIntUnsafe(
                         "SELECT COUNT(*) FROM refinement_revisions WHERE id = ? AND recording_id = ?;"
                     ) {
-                        bindText($0, 1, revId)
-                        bindText($0, 2, id)
+                        self.bindText($0, 1, revId)
+                        self.bindText($0, 2, id)
                     }
                     guard revExists > 0 else {
                         throw OpenPlaudError.invalidArgument(
@@ -1472,10 +1472,10 @@ final class RecordingDatabase {
                 for assetId in candidateIds.sorted() {
                     let recRefs = try scalarIntUnsafe(
                         "SELECT COUNT(*) FROM recordings WHERE active_audio_asset_id = ?;"
-                    ) { bindText($0, 1, assetId) }
+                    ) { self.bindText($0, 1, assetId) }
                     let clipRefs = try scalarIntUnsafe(
                         "SELECT COUNT(*) FROM recording_clips WHERE source_asset_id = ?;"
-                    ) { bindText($0, 1, assetId) }
+                    ) { self.bindText($0, 1, assetId) }
                     if recRefs == 0 && clipRefs == 0 {
                         if let asset = try readAudioAssetUnsafe(id: assetId) {
                             orphanedAssets.append(asset)
@@ -1491,7 +1491,7 @@ final class RecordingDatabase {
                 if let specPath = capturedSpecPath {
                     let specRefs = try scalarIntUnsafe(
                         "SELECT COUNT(*) FROM recordings WHERE spectrogram_path = ?;"
-                    ) { bindText($0, 1, specPath) }
+                    ) { self.bindText($0, 1, specPath) }
                     if specRefs == 0 {
                         orphanSpecPaths.append(specPath)
                     }
@@ -1544,7 +1544,7 @@ final class RecordingDatabase {
 
                 let remaining = try scalarIntUnsafe(
                     "SELECT COUNT(*) FROM recordings WHERE active_audio_asset_id = ?;"
-                ) { bindText($0, 1, resolvedAssetId) }
+                ) { self.bindText($0, 1, resolvedAssetId) }
                 if remaining == 0 {
                     let updAsset = try prepareUnsafe(
                         "UPDATE audio_assets SET audio_discarded = 1 WHERE id = ?;"
@@ -1618,7 +1618,7 @@ final class RecordingDatabase {
             return try withTransactionUnsafe {
                 let exists = try scalarIntUnsafe(
                     "SELECT COUNT(*) FROM recordings WHERE id = ?;"
-                ) { bindText($0, 1, originalRecordingId) }
+                ) { self.bindText($0, 1, originalRecordingId) }
                 guard exists > 0 else {
                     throw OpenPlaudError.notFound("Original recording not found: \(originalRecordingId)")
                 }
