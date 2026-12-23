@@ -22,7 +22,7 @@ Phase 3: Polish with AI and Refinement Revisions - VERIFIED
 Phase 3.5: Polish Prompt, Model Discovery, Delete, Split Naming, and Concurrency - VERIFIED
 Phase 4: Export Workflows - VERIFIED
 Phase 4.5: Auto-Discard Audio Policy, Spectrogram Split/Stitch, and Library Refresh - VERIFIED
-Phase 5: iPhone and Cross-Platform Migration - PENDING
+Phase 5: iPhone and Cross-Platform Migration - VERIFIED
 
 CHRONOLOGICAL LOG
 -----------------
@@ -140,3 +140,18 @@ CHRONOLOGICAL LOG
 2026-12-23T19:42:00+12:00 - Phase 5 started (IN PROGRESS). Verified Windows baseline pushed to origin/Windows_dev at commit 7a4bb5db324e03996105291258065e2752c3f321 and branched ios_dev for standalone offline iPhone 16e (iOS 26/27) native app via Capacitor 8 SPM and GitHub Actions macos-26 unsigned IPA build.
   Privacy Note: Public repository; no .env files, SMTP passwords, or personal account emails are committed.
   Target Architecture: Capacitor 8 SPM shell, local Swift plugin OpenPlaudNative, AVAudioEngine 16 kHz capture, SQLite3 + FTS5 parity, Accelerate vDSP OPSP v1 spectrogram DSP, Apple SpeechAnalyzer + SpeechTranscriber (offline ASR), Apple FoundationModels (on-device Polish with AI), Keychain + Network.framework custom SMTP, native UIActivityViewController Share Sheet, and Sideloadly-ready unsigned IPA artifact.
+2026-12-23T20:18:00+12:00 - Phase 5 completed (VERIFIED). Standalone offline iPhone native app via Capacitor 8 SPM, 12 Swift modules, XCTest suite, macos-26 GitHub Actions cloud CI build, unsigned IPA verification, and Windows regression verification completed.
+  Branches: origin/Windows_dev preserved untouched at 7a4bb5db324e03996105291258065e2752c3f321; ios_dev verified.
+  Key Checkpoints: 037cbb5 (gitignore and start), 68775fa (Capacitor 8.7.2 SPM and dual transport), 426cd13 (12 Swift modules and XCTest), b88ef51 (macos-26 GitHub Actions workflow), d4cb330 (Swift closure captures and async lock helper), 698c15a (SmtpClient Base64 CRLF and SpeechService locks), 30bf7cf (SmtpClient unicodeScalars CRLF guard).
+  Cloud CI Run: 51283489657 on macos-26 (Xcode 26.6, iPhoneSimulator26.5 SDK) PASSED in 3m06s.
+  Swift XCTest Results: 5/5 passed in 1.749 seconds (0 failures):
+    - testAutoDiscardLifecycleRefreshAndChainedSplitNaming (1.093s) PASSED
+    - testDatabaseCRUDFTS5RevisionsAndOrphanCleanup (0.067s) PASSED
+    - testExportFormatterAndSmtpMimeAndCRLFGuard (0.005s) PASSED
+    - testRetentionGuardrailAndStubRefiner (0.004s) PASSED
+    - testSpectrogramDSPOpspWavSplitStitchAndSpecOnly (0.581s) PASSED
+  Unsigned IPA Artifact: dist-ios\OpenPlaud-unsigned.ipa (1055875 bytes, 1.0 MB, 37 zip entries; Payload/App.app/Info.plist, public/index.html, App binary, and Payload/App.app/capacitor.config.json containing OpenPlaudNativePlugin verified).
+  Windows Backend Regression Suite: uv run pytest -v passed 35/35 in 195.49s (0:03:15), 2 upstream silero_vad DeprecationWarnings, 0 failures.
+  Windows Frontend Verification: npx tsc -p tsconfig.app.json --noEmit exit 0; npx oxlint src/ found 0 warnings and 0 errors (18 files, 116 rules, 58ms); npm run build exit 0 (dist/index.html 0.47 kB, dist/assets/index-grC8UciM.css 21.83 kB, dist/assets/index-Df1_7YKV.js 335.08 kB, built in 123ms).
+  Privacy Hygiene: git ls-files returned 0 tracked .env, .ipa, or dist-ios files; git grep confirmed zero personal emails, IPs, passwords, or tokens committed.
+  Phase 5 Cross-Check: All Phase 5 acceptance criteria are VERIFIED.
