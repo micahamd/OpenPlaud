@@ -20,7 +20,7 @@ Phase 1: Core Backend, Storage, Audio Capture, and Dual ASR - VERIFIED
 Phase 2: Frontend Workspace, Editing, Split, and Smart Stitching - VERIFIED
 Phase 3: Polish with AI and Refinement Revisions - VERIFIED
 Phase 3.5: Polish Prompt, Model Discovery, Delete, Split Naming, and Concurrency - VERIFIED
-Phase 4: Export Workflows - PENDING
+Phase 4: Export Workflows - VERIFIED
 Phase 5: iPhone and Cross-Platform Migration - PENDING
 
 CHRONOLOGICAL LOG
@@ -101,3 +101,19 @@ CHRONOLOGICAL LOG
     - Immediate one-click x delete on split_2 (HTTP 200, zero confirmation dialog, toast "Deleted recording."): PASS
     - Console errors: 0; HTTP >= 400 requests: 0.
   Phase 3.5 Cross-Check: All Phase 3.5 acceptance criteria are VERIFIED.
+2026-12-23T14:13:25+12:00 - Phase 4 completed (VERIFIED). Plaintext export formatter, one-click Copy to clipboard, ExportModal with .txt download and timestamp toggle, stdlib SMTP email sender with secret-safe settings and mailto fallback, responsive mobile layout, Phase 4 test suite, and live browser verification completed.
+  Git Checkpoints: 91b2106 (Slice 4A backend plaintext formatter, stdlib SMTP email sender, secret-safe SMTP settings, /export/txt and /export/email endpoints, Content-Disposition expose_headers) and f5b0d16 (Slices 4B and 4C .gitignore !.env.example, clipboard util, ExportModal, Settings SMTP panel, one-click Copy and Export buttons, responsive mobile 390x844 layout, and Phase 4 test suite).
+  Frontend Verification: npx tsc -p tsconfig.app.json --noEmit exit 0; npx oxlint src/ 0 warnings and 0 errors across all 16 files; npm run build exit 0 (133 ms, index-eG83lCrC.css 19.72 kB, index-BcNtSanO.js 312.53 kB).
+  Backend Full Test Suite: pytest -v passed 30/30 in 166.65 s (0 failures, 0 skipped, 2 upstream silero_vad DeprecationWarnings):
+    - Filename sanitization and plaintext formatter (Polished/Edited/Raw, timestamps on/off, zero markdown tokens) PASSED
+    - GET /api/recordings/{id}/export/txt download headers, Content-Disposition CORS exposure, active vs raw content PASSED
+    - SMTP password non-leakage check (never persisted to settings.json, never returned by GET /api/settings) PASSED
+    - Unconfigured SMTP 400 and header-injection validation 400 PASSED
+    - Real in-process TCP loopback SMTP server test (plaintext body without attachment and multipart with .txt attachment, zero audio attachments) PASSED
+    - STARTTLS (587) and SSL (465) transport path tests PASSED
+    - All 24 Phase 1-3.5 tests PASSED
+  Live Browser Verification on http://127.0.0.1:8765 (isolated temp DATA_DIR cleaned up afterward):
+    - Desktop 1280x800: one-click Copy button ("Copied" + toast), ExportModal plaintext preview, Include timestamps toggle, Download .txt HTTP 200 (Export_Check_Note.txt, 186 bytes), Email Dispatch form + mailto fallback, Settings Email Export (SMTP) section and status badges all PASS
+    - Mobile 390x844: zero horizontal overflow and zero clipping; exact symmetric .workspace-header button layout (Copy 12..130, Export 136..254, Edit 260..378, More 348..378) all PASS
+    - Console errors: 0; HTTP >= 400 requests: 0.
+  Phase 4 Cross-Check: All Phase 4 acceptance criteria are VERIFIED.
