@@ -21,6 +21,19 @@ _PERSISTED_KEYS = (
     "live_transcription_enabled",
     "local_llm_base_url",
     "local_llm_model",
+    "smtp_host",
+    "smtp_port",
+    "smtp_username",
+    "smtp_from_email",
+    "smtp_use_tls",
+    "default_email_to",
+)
+_OPTIONAL_STR_PERSISTED_KEYS = (
+    "local_llm_model",
+    "smtp_host",
+    "smtp_username",
+    "smtp_from_email",
+    "default_email_to",
 )
 _VALID_ASR_ENGINES = {"earlybird", "google_agy"}
 _VALID_REFINEMENT_PROVIDERS = {"google_agy", "stub", "local_llm"}
@@ -55,6 +68,14 @@ class Settings(BaseSettings):
     live_transcription_enabled: bool = True
     local_llm_base_url: str = "http://127.0.0.1:11434"
     local_llm_model: str | None = None
+
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None  # ENV-ONLY: never persisted or returned by API.
+    smtp_from_email: str | None = None
+    smtp_use_tls: bool = True
+    default_email_to: str | None = None
 
     agy_executable: str | None = None
     agy_model: str = "gemini-helium-low"
@@ -105,6 +126,18 @@ class Settings(BaseSettings):
     def settings_file(self) -> Path:
         assert self.data_dir is not None
         return self.data_dir / "settings.json"
+
+    @property
+    def smtp_password_configured(self) -> bool:
+        return bool(self.smtp_password)
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(
+            self.smtp_host
+            and (self.smtp_from_email or self.smtp_username)
+            and (self.smtp_password or not self.smtp_username)
+        )
 
     def ensure_dirs(self) -> None:
         self.resolve_paths()
@@ -160,15 +193,25 @@ class Settings(BaseSettings):
         ):
             self.local_llm_base_url = raw["local_llm_base_url"].strip()
             applied["local_llm_base_url"] = self.local_llm_base_url
-        if "local_llm_model" in raw:
-            value = raw["local_llm_model"]
-            if value is None:
-                self.local_llm_model = None
-                applied["local_llm_model"] = None
-            elif isinstance(value, str):
-                cleaned = value.strip()
-                self.local_llm_model = cleaned if cleaned else None
-                applied["local_llm_model"] = self.local_llm_model
+        for key in _OPTIONAL_STR_PERSISTED_KEYS:
+            if key in raw:
+                value = raw[key]
+                if value is None:
+                    setattr(self, key, None)
+                    applied[key] = None
+                elif isinstance(value, str):
+                    cleaned = value.strip()
+                    normalized = cleaned if cleaned else None
+                    setattr(self, key, normalized)
+                    applied[key] = normalized
+        if "smtp_port" in raw:
+            value = raw["smtp_port"]
+            if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535:
+                self.smtp_port = value
+                applied["smtp_port"] = self.smtp_port
+        if "smtp_use_tls" in raw and isinstance(raw["smtp_use_tls"], bool):
+            self.smtp_use_tls = raw["smtp_use_tls"]
+            applied["smtp_use_tls"] = self.smtp_use_tls
         return applied
 
     def save_persisted_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
@@ -222,19 +265,31 @@ class Settings(BaseSettings):
                 cleaned = value.strip()
                 current[key] = cleaned
                 self.local_llm_base_url = cleaned
-            elif key == "local_llm_model":
+            elif key in _OPTIONAL_STR_PERSISTED_KEYS:
                 if value is None:
                     current[key] = None
-                    self.local_llm_model = None
+                    setattr(self, key, None)
                 elif isinstance(value, str):
                     cleaned = value.strip()
                     normalized = cleaned if cleaned else None
                     current[key] = normalized
-                    self.local_llm_model = normalized
+                    setattr(self, key, normalized)
                 else:
                     raise ValueError(
-                        f"local_llm_model must be str or None, got {value!r}"
+                        f"{key} must be str or None, got {value!r}"
                     )
+            elif key == "smtp_port":
+                if not isinstance(value, int) or isinstance(value, bool) or not (1 <= value <= 65535):
+                    raise ValueError(
+                        f"smtp_port must be an int between 1 and 65535, got {value!r}"
+                    )
+                current[key] = value
+                self.smtp_port = value
+            elif key == "smtp_use_tls":
+                if not isinstance(value, bool):
+                    raise ValueError(f"smtp_use_tls must be bool, got {value!r}")
+                current[key] = value
+                self.smtp_use_tls = value
 
         persisted_snapshot = {
             "default_asr_engine": current.get("default_asr_engine", self.default_asr_engine),
@@ -248,6 +303,12 @@ class Settings(BaseSettings):
             ),
             "local_llm_base_url": current.get("local_llm_base_url", self.local_llm_base_url),
             "local_llm_model": current.get("local_llm_model", self.local_llm_model),
+            "smtp_host": current.get("smtp_host", self.smtp_host),
+            "smtp_port": current.get("smtp_port", self.smtp_port),
+            "smtp_username": current.get("smtp_username", self.smtp_username),
+            "smtp_from_email": current.get("smtp_from_email", self.smtp_from_email),
+            "smtp_use_tls": current.get("smtp_use_tls", self.smtp_use_tls),
+            "default_email_to": current.get("default_email_to", self.default_email_to),
         }
         self.settings_file.write_text(
             json.dumps(persisted_snapshot, indent=2) + "\n",

@@ -6,7 +6,7 @@ import shutil
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import (
     FastAPI,
@@ -27,6 +27,8 @@ from backend.app.config import Settings
 from backend.app.db.repository import _UNSET
 from backend.app.schemas import (
     DevicesResponse,
+    EmailExportRequest,
+    EmailExportResponse,
     GoogleAuthStatusResponse,
     GoogleModelsResponse,
     HealthResponse,
@@ -84,6 +86,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "X-N-Frames",
             "X-Duration-Ms",
             "X-Frame-Ms",
+            "Content-Disposition",
         ],
     )
 
@@ -307,6 +310,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         req = body or RefineRequest()
         try:
             return service.refine_recording(recording_id, provider_name=req.provider)
+        except Exception as exc:
+            raise _handle_service_error(exc) from exc
+
+    @application.get("/api/recordings/{recording_id}/export/txt")
+    def export_recording_txt(
+        recording_id: str,
+        version: Literal["active", "raw"] = Query(default="active"),
+        include_timestamps: bool = Query(default=False),
+    ) -> Response:
+        try:
+            filename, text = service.export_recording_plaintext(
+                recording_id,
+                version=version,
+                include_timestamps=include_timestamps,
+            )
+        except Exception as exc:
+            raise _handle_service_error(exc) from exc
+        return Response(
+            content=text,
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @application.post(
+        "/api/recordings/{recording_id}/export/email",
+        response_model=EmailExportResponse,
+    )
+    def export_recording_email(
+        recording_id: str,
+        body: EmailExportRequest | None = None,
+    ) -> dict[str, Any]:
+        req = body or EmailExportRequest()
+        try:
+            return service.email_recording_plaintext(
+                recording_id,
+                to_email=req.to_email,
+                subject=req.subject,
+                version=req.version,
+                include_timestamps=req.include_timestamps,
+                attach_txt=req.attach_txt,
+            )
         except Exception as exc:
             raise _handle_service_error(exc) from exc
 

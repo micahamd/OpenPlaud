@@ -10,7 +10,7 @@ from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from backend.app.asr.base import SegmentResult
 from backend.app.asr.earlybird_engine import EarlybirdASREngine
@@ -30,6 +30,8 @@ from backend.app.audio.spectrogram import compute_spectrogram, load_spectrogram
 from backend.app.audio.vad import SileroVADSegmenter
 from backend.app.config import Settings, get_settings
 from backend.app.db.repository import _UNSET, RecordingRepository
+from backend.app.export.email_sender import send_transcript_email
+from backend.app.export.formatter import format_recording_plaintext, sanitize_export_filename
 from backend.app.refinement.base import SegmentInput
 from backend.app.refinement.google_agy_provider import GoogleAgyRefinementProvider
 from backend.app.refinement.guardrails import compute_retention_score
@@ -196,6 +198,14 @@ class OpenPlaudService:
             "live_transcription_enabled": self.settings.live_transcription_enabled,
             "local_llm_base_url": self.settings.local_llm_base_url,
             "local_llm_model": self.settings.local_llm_model,
+            "smtp_host": self.settings.smtp_host,
+            "smtp_port": self.settings.smtp_port,
+            "smtp_username": self.settings.smtp_username,
+            "smtp_from_email": self.settings.smtp_from_email,
+            "smtp_use_tls": self.settings.smtp_use_tls,
+            "default_email_to": self.settings.default_email_to,
+            "smtp_password_configured": self.settings.smtp_password_configured,
+            "smtp_configured": self.settings.smtp_configured,
             "agy_executable": self.settings.agy_executable,
             "ffmpeg_executable": self.settings.ffmpeg_executable,
             "vad_min_silence_ms": self.settings.vad_min_silence_ms,
@@ -1318,3 +1328,70 @@ class OpenPlaudService:
     def get_spectrogram_binary(self, recording_id: str) -> tuple[dict[str, Any], bytes]:
         spec_path = self._ensure_spectrogram_file(recording_id)
         return load_spectrogram(spec_path)
+
+    def export_recording_plaintext(
+        self,
+        recording_id: str,
+        *,
+        version: Literal["active", "raw"] = "active",
+        include_timestamps: bool = False,
+    ) -> tuple[str, str]:
+        detail = self.get_recording_detail(recording_id)
+        filename = sanitize_export_filename(str(detail.get("title") or ""), ext=".txt")
+        plaintext = format_recording_plaintext(
+            detail,
+            version=version,
+            include_timestamps=include_timestamps,
+        )
+        return filename, plaintext
+
+    def email_recording_plaintext(
+        self,
+        recording_id: str,
+        *,
+        to_email: str | None = None,
+        subject: str | None = None,
+        version: Literal["active", "raw"] = "active",
+        include_timestamps: bool = False,
+        attach_txt: bool = False,
+    ) -> dict[str, Any]:
+        detail = self.get_recording_detail(recording_id)
+        target_email = (to_email or self.settings.default_email_to or "").strip()
+        if not target_email:
+            raise ValueError("Recipient email address is required.")
+
+        if not self.settings.smtp_host:
+            raise ValueError(
+                "SMTP email is not configured yet. Configure SMTP Host in Settings and set "
+                "SMTP_PASSWORD in .env (see .env.example)."
+            )
+
+        from_email = self.settings.smtp_from_email or self.settings.smtp_username
+        if not from_email:
+            raise ValueError(
+                "SMTP sender email (From Email or Username) is not configured."
+            )
+
+        if self.settings.smtp_username and not self.settings.smtp_password:
+            raise ValueError("SMTP_PASSWORD is not set in .env or environment variables.")
+
+        filename, plaintext = self.export_recording_plaintext(
+            recording_id,
+            version=version,
+            include_timestamps=include_timestamps,
+        )
+        resolved_subject = (subject or "").strip() or (
+            f"OpenPlaud Transcript: {detail.get('title') or 'Untitled Recording'}"
+        )
+        return send_transcript_email(
+            smtp_host=self.settings.smtp_host,
+            smtp_port=self.settings.smtp_port,
+            smtp_username=self.settings.smtp_username,
+            smtp_password=self.settings.smtp_password,
+            from_email=from_email,
+            to_email=target_email,
+            subject=resolved_subject,
+            body_text=plaintext,
+            use_tls=self.settings.smtp_use_tls,
+            attachment_filename=filename if attach_txt else None,
+        )
