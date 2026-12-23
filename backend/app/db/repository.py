@@ -60,6 +60,7 @@ class RecordingRepository:
             "status": row["status"],
             "transcription_engine": row["transcription_engine"],
             "active_audio_asset_id": row["active_audio_asset_id"],
+            "spectrogram_path": row["spectrogram_path"],
             "active_revision_id": row["active_revision_id"],
             "total_duration_ms": row["total_duration_ms"],
             "is_stitched": bool(row["is_stitched"]),
@@ -67,6 +68,37 @@ class RecordingRepository:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "archived": bool(row["archived"]),
+        }
+
+    @staticmethod
+    def _compute_media_flags(row_dict: dict[str, Any]) -> dict[str, bool]:
+        asset_id = row_dict.get("active_audio_asset_id")
+        asset_discarded = row_dict.get("audio_discarded")
+        asset_path = row_dict.get("audio_file_path")
+        if "audio_asset" in row_dict and isinstance(row_dict["audio_asset"], dict):
+            asset = row_dict["audio_asset"]
+            if asset_discarded is None:
+                asset_discarded = asset.get("audio_discarded")
+            if asset_path is None:
+                asset_path = asset.get("file_path")
+        has_audio = bool(
+            asset_id
+            and str(asset_id).strip()
+            and asset_discarded is not None
+            and int(asset_discarded) == 0
+            and asset_path
+            and str(asset_path).strip()
+            and Path(str(asset_path)).is_file()
+        )
+        spec_path = row_dict.get("spectrogram_path")
+        has_spectrogram = bool(
+            spec_path
+            and str(spec_path).strip()
+            and Path(str(spec_path)).is_file()
+        )
+        return {
+            "has_audio": has_audio,
+            "has_spectrogram": has_spectrogram,
         }
 
     @staticmethod
@@ -149,9 +181,10 @@ class RecordingRepository:
         conn.execute(
             """
             INSERT INTO audio_assets (
-                id, file_path, sample_rate, channels, duration_ms, sha256, created_at
+                id, file_path, sample_rate, channels, duration_ms, sha256,
+                audio_discarded, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 asset_id,
@@ -160,6 +193,7 @@ class RecordingRepository:
                 int(asset.get("channels", 1)),
                 int(asset["duration_ms"]),
                 str(asset["sha256"]),
+                int(bool(asset.get("audio_discarded", False))),
                 created_at,
             ),
         )
@@ -171,6 +205,24 @@ class RecordingRepository:
             conn.executescript(schema_sql)
             conn.execute("PRAGMA foreign_keys = ON;")
 
+            asset_cols = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(audio_assets)").fetchall()
+            }
+            if "audio_discarded" not in asset_cols:
+                conn.execute(
+                    "ALTER TABLE audio_assets ADD COLUMN audio_discarded INTEGER NOT NULL DEFAULT 0"
+                )
+
+            rec_cols = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(recordings)").fetchall()
+            }
+            if "spectrogram_path" not in rec_cols:
+                conn.execute(
+                    "ALTER TABLE recordings ADD COLUMN spectrogram_path TEXT"
+                )
+
     def create_audio_asset(
         self,
         file_path: str | Path,
@@ -179,6 +231,7 @@ class RecordingRepository:
         sample_rate: int = 16000,
         channels: int = 1,
         asset_id: str | None = None,
+        audio_discarded: bool = False,
     ) -> dict[str, Any]:
         resolved_id = asset_id or _new_id()
         created_at = _utc_now()
@@ -186,9 +239,10 @@ class RecordingRepository:
             conn.execute(
                 """
                 INSERT INTO audio_assets (
-                    id, file_path, sample_rate, channels, duration_ms, sha256, created_at
+                    id, file_path, sample_rate, channels, duration_ms, sha256,
+                    audio_discarded, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     resolved_id,
@@ -197,6 +251,7 @@ class RecordingRepository:
                     int(channels),
                     int(duration_ms),
                     sha256,
+                    int(bool(audio_discarded)),
                     created_at,
                 ),
             )
@@ -224,6 +279,7 @@ class RecordingRepository:
         total_duration_ms: int = 0,
         is_stitched: bool = False,
         recording_id: str | None = None,
+        spectrogram_path: str | None = None,
     ) -> dict[str, Any]:
         resolved_id = recording_id or _new_id()
         now = _utc_now()
@@ -232,10 +288,10 @@ class RecordingRepository:
                 """
                 INSERT INTO recordings (
                     id, title, status, transcription_engine, active_audio_asset_id,
-                    active_revision_id, total_duration_ms, is_stitched, error_message,
-                    created_at, updated_at, archived
+                    spectrogram_path, active_revision_id, total_duration_ms, is_stitched,
+                    error_message, created_at, updated_at, archived
                 )
-                VALUES (?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?, 0)
+                VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?, 0)
                 """,
                 (
                     resolved_id,
@@ -243,6 +299,7 @@ class RecordingRepository:
                     status,
                     transcription_engine,
                     active_audio_asset_id,
+                    spectrogram_path,
                     int(total_duration_ms),
                     int(bool(is_stitched)),
                     now,
@@ -256,6 +313,22 @@ class RecordingRepository:
             ).fetchone()
             assert row is not None
             return self._row_to_recording(row)
+
+    def set_recording_spectrogram_path(
+        self,
+        recording_id: str,
+        spectrogram_path: str | None,
+    ) -> None:
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE recordings
+                SET spectrogram_path = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (spectrogram_path, now, recording_id),
+            )
 
     def update_recording_status(
         self,
@@ -301,6 +374,7 @@ class RecordingRepository:
         clips: list[dict[str, Any]],
         segments_with_words: list[dict[str, Any]],
         engine: str,
+        spectrogram_path: Any = _UNSET,
     ) -> dict[str, Any]:
         now = _utc_now()
         with self._connect() as conn:
@@ -428,19 +502,32 @@ class RecordingRepository:
                 if asset_duration_ms is not None
                 else max(max_clip_end, max_seg_end)
             )
+            resolved_spec_path = (
+                rec_row["spectrogram_path"]
+                if spectrogram_path is _UNSET
+                else spectrogram_path
+            )
             conn.execute(
                 """
                 UPDATE recordings
                 SET status = 'ready',
                     transcription_engine = ?,
                     active_audio_asset_id = ?,
+                    spectrogram_path = ?,
                     active_revision_id = NULL,
                     total_duration_ms = ?,
                     error_message = NULL,
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (engine, active_asset_id, int(total_duration_ms), now, recording_id),
+                (
+                    engine,
+                    active_asset_id,
+                    resolved_spec_path,
+                    int(total_duration_ms),
+                    now,
+                    recording_id,
+                ),
             )
             self._refresh_fts(conn, recording_id)
             detail = self._get_recording_detail_conn(conn, recording_id)
@@ -476,6 +563,7 @@ class RecordingRepository:
                 r.status,
                 r.transcription_engine,
                 r.active_audio_asset_id,
+                r.spectrogram_path,
                 r.active_revision_id,
                 r.total_duration_ms,
                 r.is_stitched,
@@ -483,6 +571,8 @@ class RecordingRepository:
                 r.archived,
                 r.created_at,
                 r.updated_at,
+                aa.file_path AS audio_file_path,
+                aa.audio_discarded AS audio_discarded,
                 (
                     SELECT COUNT(*)
                     FROM refinement_revisions rv
@@ -508,6 +598,7 @@ class RecordingRepository:
                     ) sub
                 ) AS joined_raw_text
             FROM recordings r
+            LEFT JOIN audio_assets aa ON aa.id = r.active_audio_asset_id
             {join_clause}
             {where_sql}
             ORDER BY r.created_at DESC, r.rowid DESC
@@ -521,6 +612,14 @@ class RecordingRepository:
                 refined = row["active_refined_text"] or ""
                 raw = row["joined_raw_text"] or ""
                 source_text = refined if row["active_revision_id"] and refined else raw
+                flags = self._compute_media_flags(
+                    {
+                        "active_audio_asset_id": row["active_audio_asset_id"],
+                        "audio_discarded": row["audio_discarded"],
+                        "audio_file_path": row["audio_file_path"],
+                        "spectrogram_path": row["spectrogram_path"],
+                    }
+                )
                 results.append(
                     {
                         "id": row["id"],
@@ -528,6 +627,9 @@ class RecordingRepository:
                         "status": row["status"],
                         "transcription_engine": row["transcription_engine"],
                         "active_audio_asset_id": row["active_audio_asset_id"],
+                        "spectrogram_path": row["spectrogram_path"],
+                        "has_audio": flags["has_audio"],
+                        "has_spectrogram": flags["has_spectrogram"],
                         "active_revision_id": row["active_revision_id"],
                         "total_duration_ms": row["total_duration_ms"],
                         "is_stitched": bool(row["is_stitched"]),
@@ -622,6 +724,16 @@ class RecordingRepository:
         raw_text = "\n\n".join(s["raw_text"] for s in segments if s["raw_text"])
         active_text = active_revision["full_refined_text"] if active_revision else raw_text
 
+        flags = self._compute_media_flags(
+            {
+                "active_audio_asset_id": detail["active_audio_asset_id"],
+                "audio_discarded": audio_asset.get("audio_discarded") if audio_asset else None,
+                "audio_file_path": audio_asset.get("file_path") if audio_asset else None,
+                "spectrogram_path": detail.get("spectrogram_path"),
+            }
+        )
+        detail["has_audio"] = flags["has_audio"]
+        detail["has_spectrogram"] = flags["has_spectrogram"]
         detail["audio_asset"] = audio_asset
         detail["clips"] = clips
         detail["segments"] = segments
@@ -699,17 +811,81 @@ class RecordingRepository:
             )
             return cursor.rowcount > 0
 
-    def delete_recording_and_prune_orphan_assets(
-        self, recording_id: str
-    ) -> tuple[bool, list[dict[str, Any]]]:
-        """Delete a recording and remove any audio_assets no longer referenced anywhere."""
+    def discard_recording_audio_atomic(self, recording_id: str) -> dict[str, Any]:
+        """Detach active audio from a recording and mark its asset discarded if unreferenced."""
+        now = _utc_now()
         with self._connect() as conn:
             rec_row = conn.execute(
-                "SELECT id, active_audio_asset_id FROM recordings WHERE id = ?",
+                "SELECT active_audio_asset_id FROM recordings WHERE id = ?",
+                (recording_id,),
+            ).fetchone()
+            if rec_row is None or not rec_row["active_audio_asset_id"]:
+                return {"discarded": False, "unlinked_paths": []}
+
+            asset_id = str(rec_row["active_audio_asset_id"])
+            asset_row = conn.execute(
+                "SELECT file_path FROM audio_assets WHERE id = ?",
+                (asset_id,),
+            ).fetchone()
+            conn.execute(
+                "UPDATE recordings SET active_audio_asset_id = NULL, updated_at = ? WHERE id = ?",
+                (now, recording_id),
+            )
+            remaining = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM recordings WHERE active_audio_asset_id = ?",
+                    (asset_id,),
+                ).fetchone()[0]
+            )
+            if remaining == 0:
+                conn.execute(
+                    "UPDATE audio_assets SET audio_discarded = 1 WHERE id = ?",
+                    (asset_id,),
+                )
+                file_path_str = (
+                    str(asset_row["file_path"])
+                    if asset_row is not None and asset_row["file_path"]
+                    else ""
+                )
+                return {
+                    "discarded": True,
+                    "unlinked_paths": [file_path_str] if file_path_str.strip() else [],
+                }
+            return {"discarded": True, "unlinked_paths": []}
+
+    def list_ready_recording_ids_with_audio(self) -> list[str]:
+        """Return IDs of ready recordings whose active audio asset has not been discarded."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT r.id
+                FROM recordings r
+                INNER JOIN audio_assets aa ON aa.id = r.active_audio_asset_id
+                WHERE r.status = 'ready'
+                  AND r.active_audio_asset_id IS NOT NULL
+                  AND aa.audio_discarded = 0
+                ORDER BY r.created_at DESC, r.rowid DESC
+                """
+            ).fetchall()
+            return [str(r["id"]) for r in rows]
+
+    def delete_recording_and_prune_orphan_assets(
+        self, recording_id: str
+    ) -> tuple[bool, list[dict[str, Any]], list[str]]:
+        """Delete a recording and remove any audio_assets and spectrogram files no longer referenced."""
+        with self._connect() as conn:
+            rec_row = conn.execute(
+                "SELECT id, active_audio_asset_id, spectrogram_path FROM recordings WHERE id = ?",
                 (recording_id,),
             ).fetchone()
             if rec_row is None:
-                return False, []
+                return False, [], []
+
+            captured_spec_path = (
+                str(rec_row["spectrogram_path"])
+                if rec_row["spectrogram_path"] and str(rec_row["spectrogram_path"]).strip()
+                else ""
+            )
 
             candidate_ids: set[str] = set()
             if rec_row["active_audio_asset_id"]:
@@ -759,7 +935,16 @@ class RecordingRepository:
                             (asset_id,),
                         )
 
-            return True, orphaned_assets
+            orphan_spec_paths: list[str] = []
+            if captured_spec_path:
+                spec_refs = conn.execute(
+                    "SELECT COUNT(*) FROM recordings WHERE spectrogram_path = ?",
+                    (captured_spec_path,),
+                ).fetchone()[0]
+                if spec_refs == 0:
+                    orphan_spec_paths.append(captured_spec_path)
+
+            return True, orphaned_assets, orphan_spec_paths
 
     def get_next_split_index(self, base_title: str) -> int:
         """Return next sequential split index for titles matching `split_<N>: <base_title>`."""
@@ -864,18 +1049,25 @@ class RecordingRepository:
         created_at = rec.get("created_at") or now
         updated_at = rec.get("updated_at") or created_at
 
-        active_asset_id = rec.get("active_audio_asset_id")
+        provenance_asset_id: str | None = None
         if bundle.get("audio_asset") is not None:
-            active_asset_id = self._ensure_audio_asset_row(conn, bundle["audio_asset"])
+            provenance_asset_id = self._ensure_audio_asset_row(conn, bundle["audio_asset"])
+
+        if "active_audio_asset_id" in rec:
+            active_asset_id = rec["active_audio_asset_id"]
+        else:
+            active_asset_id = provenance_asset_id
+
+        spectrogram_path = bundle.get("spectrogram_path", rec.get("spectrogram_path"))
 
         conn.execute(
             """
             INSERT INTO recordings (
                 id, title, status, transcription_engine, active_audio_asset_id,
-                active_revision_id, total_duration_ms, is_stitched, error_message,
-                created_at, updated_at, archived
+                spectrogram_path, active_revision_id, total_duration_ms, is_stitched,
+                error_message, created_at, updated_at, archived
             )
-            VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
             """,
             (
                 recording_id,
@@ -883,6 +1075,7 @@ class RecordingRepository:
                 str(rec.get("status", "ready")),
                 str(rec["transcription_engine"]),
                 active_asset_id,
+                spectrogram_path,
                 int(rec.get("total_duration_ms", 0)),
                 int(bool(rec.get("is_stitched", False))),
                 rec.get("error_message"),
@@ -896,7 +1089,9 @@ class RecordingRepository:
         for idx, clip in enumerate(bundle.get("clips", [])):
             clip_id = clip.get("id") or _new_id()
             clip_ids.append(clip_id)
-            source_asset_id = clip.get("source_asset_id") or active_asset_id
+            source_asset_id = (
+                clip.get("source_asset_id") or active_asset_id or provenance_asset_id
+            )
             if source_asset_id is None:
                 raise ValueError("Bundle clip requires source_asset_id or audio_asset")
             conn.execute(

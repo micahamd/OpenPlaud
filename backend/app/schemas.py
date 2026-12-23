@@ -16,6 +16,7 @@ class SettingsUpdateRequest(BaseModel):
     agy_model: str | None = None
     default_refinement_provider: RefinementProviderLiteral | None = None
     live_transcription_enabled: bool | None = None
+    auto_discard_audio: bool | None = None
     local_llm_base_url: str | None = None
     local_llm_model: str | None = None
     smtp_host: str | None = None
@@ -80,6 +81,7 @@ class SettingsResponse(BaseModel):
     agy_model: str
     default_refinement_provider: RefinementProviderLiteral
     live_transcription_enabled: bool
+    auto_discard_audio: bool
     local_llm_base_url: str
     local_llm_model: str | None = None
     smtp_host: str | None = None
@@ -128,6 +130,13 @@ class GoogleAuthStatusResponse(BaseModel):
 
 
 class RecordingsListResponse(BaseModel):
+    recordings: list[dict[str, Any]]
+
+
+class RefreshStatesResponse(BaseModel):
+    auto_discard_audio: bool
+    discarded_count: int
+    remaining_with_audio: int
     recordings: list[dict[str, Any]]
 
 

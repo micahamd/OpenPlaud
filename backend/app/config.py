@@ -19,6 +19,7 @@ _PERSISTED_KEYS = (
     "agy_model",
     "default_refinement_provider",
     "live_transcription_enabled",
+    "auto_discard_audio",
     "local_llm_base_url",
     "local_llm_model",
     "smtp_host",
@@ -66,6 +67,7 @@ class Settings(BaseSettings):
     default_input_device: int | None = None
     default_refinement_provider: RefinementProviderName = "google_agy"
     live_transcription_enabled: bool = True
+    auto_discard_audio: bool = True
     local_llm_base_url: str = "http://127.0.0.1:11434"
     local_llm_model: str | None = None
 
@@ -186,6 +188,11 @@ class Settings(BaseSettings):
         ):
             self.live_transcription_enabled = raw["live_transcription_enabled"]
             applied["live_transcription_enabled"] = self.live_transcription_enabled
+        if "auto_discard_audio" in raw and isinstance(
+            raw["auto_discard_audio"], bool
+        ):
+            self.auto_discard_audio = raw["auto_discard_audio"]
+            applied["auto_discard_audio"] = self.auto_discard_audio
         if (
             "local_llm_base_url" in raw
             and isinstance(raw["local_llm_base_url"], str)
@@ -257,6 +264,13 @@ class Settings(BaseSettings):
                     )
                 current[key] = value
                 self.live_transcription_enabled = value
+            elif key == "auto_discard_audio":
+                if not isinstance(value, bool):
+                    raise ValueError(
+                        f"auto_discard_audio must be bool, got {value!r}"
+                    )
+                current[key] = value
+                self.auto_discard_audio = value
             elif key == "local_llm_base_url":
                 if not isinstance(value, str) or not value.strip():
                     raise ValueError(
@@ -300,6 +314,9 @@ class Settings(BaseSettings):
             ),
             "live_transcription_enabled": current.get(
                 "live_transcription_enabled", self.live_transcription_enabled
+            ),
+            "auto_discard_audio": current.get(
+                "auto_discard_audio", self.auto_discard_audio
             ),
             "local_llm_base_url": current.get("local_llm_base_url", self.local_llm_base_url),
             "local_llm_model": current.get("local_llm_model", self.local_llm_model),

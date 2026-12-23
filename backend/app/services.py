@@ -26,7 +26,12 @@ from backend.app.audio.recorder import (
     import_audio_to_canonical_wav,
     list_input_devices,
 )
-from backend.app.audio.spectrogram import compute_spectrogram, load_spectrogram
+from backend.app.audio.spectrogram import (
+    compute_spectrogram,
+    load_spectrogram,
+    slice_spectrogram_binary,
+    stitch_spectrograms_binary,
+)
 from backend.app.audio.vad import SileroVADSegmenter
 from backend.app.config import Settings, get_settings
 from backend.app.db.repository import _UNSET, RecordingRepository
@@ -196,6 +201,7 @@ class OpenPlaudService:
             "agy_model": self.settings.agy_model,
             "default_refinement_provider": self.settings.default_refinement_provider,
             "live_transcription_enabled": self.settings.live_transcription_enabled,
+            "auto_discard_audio": self.settings.auto_discard_audio,
             "local_llm_base_url": self.settings.local_llm_base_url,
             "local_llm_model": self.settings.local_llm_model,
             "smtp_host": self.settings.smtp_host,
@@ -291,23 +297,31 @@ class OpenPlaudService:
                 live_session.stop()
             except Exception:
                 pass
-        deleted, orphaned_assets = self.repo.delete_recording_and_prune_orphan_assets(
-            recording_id
+        deleted, orphaned_assets, orphan_spec_paths = (
+            self.repo.delete_recording_and_prune_orphan_assets(recording_id)
         )
         if not deleted:
             raise KeyError(f"Recording not found: {recording_id}")
 
         for asset in orphaned_assets:
-            wav_path = Path(asset["file_path"])
+            raw_wav = asset.get("file_path")
+            if raw_wav and str(raw_wav).strip():
+                try:
+                    Path(str(raw_wav)).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            legacy_spec_path = self._spec_path(asset["id"])
             try:
-                wav_path.unlink(missing_ok=True)
+                legacy_spec_path.unlink(missing_ok=True)
             except OSError:
                 pass
-            spec_path = self._spec_path(asset["id"])
-            try:
-                spec_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+
+        for raw_spec in orphan_spec_paths:
+            if raw_spec and str(raw_spec).strip():
+                try:
+                    Path(str(raw_spec)).unlink(missing_ok=True)
+                except OSError:
+                    pass
 
         self._emit_recording_updated(recording_id, "deleted")
 
@@ -437,7 +451,9 @@ class OpenPlaudService:
             channels=wav_meta["channels"],
             asset_id=resolved_asset_id,
         )
-        compute_spectrogram(Path(asset["file_path"]), self._spec_path(asset["id"]))
+        spec_path = self._spec_path(asset["id"])
+        compute_spectrogram(Path(asset["file_path"]), spec_path)
+        self.repo.set_recording_spectrogram_path(recording_id, str(spec_path))
 
         self.repo.update_recording_status(
             recording_id,
@@ -490,7 +506,9 @@ class OpenPlaudService:
                 channels=wav_meta["channels"],
                 asset_id=asset_id,
             )
-            compute_spectrogram(Path(asset["file_path"]), self._spec_path(asset["id"]))
+            spec_path = self._spec_path(asset["id"])
+            compute_spectrogram(Path(asset["file_path"]), spec_path)
+            self.repo.set_recording_spectrogram_path(rec_id, str(spec_path))
             self.repo.update_recording_status(
                 rec_id,
                 status="transcribing",
@@ -508,6 +526,31 @@ class OpenPlaudService:
         self._launch_transcription(rec_id, asset, chosen_engine, run_sync=run_sync)
         return self.get_recording_detail(rec_id)
 
+    def _discard_audio_for_recording(self, recording_id: str) -> bool:
+        res = self.repo.discard_recording_audio_atomic(recording_id)
+        for raw_path in res.get("unlinked_paths", []):
+            if raw_path and str(raw_path).strip():
+                try:
+                    Path(str(raw_path)).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return bool(res.get("discarded", False))
+
+    def refresh_recording_states(self) -> dict[str, Any]:
+        discarded_count = 0
+        if self.settings.auto_discard_audio:
+            for rid in self.repo.list_ready_recording_ids_with_audio():
+                if self._discard_audio_for_recording(rid):
+                    discarded_count += 1
+                    self._emit_recording_updated(rid, "ready")
+        remaining_with_audio = len(self.repo.list_ready_recording_ids_with_audio())
+        return {
+            "auto_discard_audio": self.settings.auto_discard_audio,
+            "discarded_count": discarded_count,
+            "remaining_with_audio": remaining_with_audio,
+            "recordings": self.list_recordings(),
+        }
+
     def retranscribe_recording(
         self,
         recording_id: str,
@@ -515,9 +558,15 @@ class OpenPlaudService:
         run_sync: bool = False,
     ) -> dict[str, Any]:
         detail = self.get_recording_detail(recording_id)
+        if not detail.get("has_audio"):
+            raise ValueError(
+                "Audio has been discarded for this recording and cannot be re-transcribed."
+            )
         asset = detail.get("audio_asset")
         if asset is None:
-            raise ValueError(f"Recording has no active audio asset: {recording_id}")
+            raise ValueError(
+                "Audio has been discarded for this recording and cannot be re-transcribed."
+            )
 
         chosen_engine = engine or detail["transcription_engine"] or self.settings.default_asr_engine
         if chosen_engine not in ("earlybird", "google_agy"):
@@ -629,13 +678,34 @@ class OpenPlaudService:
                     }
                 )
 
+            existing_rec = self.repo.get_recording_detail(recording_id)
+            persisted_spec_path: str | None = None
+            if (
+                existing_rec is not None
+                and existing_rec.get("spectrogram_path")
+                and str(existing_rec["spectrogram_path"]).strip()
+                and Path(str(existing_rec["spectrogram_path"])).is_file()
+            ):
+                persisted_spec_path = str(existing_rec["spectrogram_path"])
+            else:
+                spec_path = self._spec_path(asset["id"])
+                if not spec_path.is_file() and asset.get("file_path"):
+                    wav_path = Path(str(asset["file_path"]))
+                    if wav_path.is_file():
+                        compute_spectrogram(wav_path, spec_path)
+                if spec_path.is_file():
+                    persisted_spec_path = str(spec_path)
+
             self.repo.save_transcription_atomic(
                 recording_id=recording_id,
                 audio_asset=asset,
                 clips=clips,
                 segments_with_words=segments_with_words,
                 engine=engine_name,
+                spectrogram_path=persisted_spec_path if persisted_spec_path is not None else _UNSET,
             )
+            if self.settings.auto_discard_audio:
+                self._discard_audio_for_recording(recording_id)
             self.event_hub.publish(
                 recording_id,
                 {"type": "ready", "recording_id": recording_id},
@@ -823,39 +893,112 @@ class OpenPlaudService:
         keep_original: bool = True,
     ) -> dict[str, Any]:
         detail = self.get_recording_detail(recording_id)
+        has_audio = bool(detail.get("has_audio"))
+        has_spec = bool(detail.get("has_spectrogram"))
         asset = detail.get("audio_asset")
-        if asset is None:
-            raise ValueError(f"Recording has no active audio asset: {recording_id}")
-        src_wav = Path(asset["file_path"])
-        if not src_wav.is_file():
-            raise ValueError(f"Source audio file missing: {src_wav}")
 
-        total_duration_ms = int(detail["total_duration_ms"] or asset["duration_ms"])
-        if split_ms <= 0 or split_ms >= total_duration_ms:
+        total_duration_ms = int(
+            detail["total_duration_ms"]
+            or (asset["duration_ms"] if asset is not None else 0)
+        )
+        if total_duration_ms <= 0 or split_ms <= 0 or split_ms >= total_duration_ms:
             raise ValueError(
                 f"split_ms ({split_ms}) must be strictly between 0 and {total_duration_ms}."
             )
 
         part1_asset_id = str(uuid.uuid4())
         part2_asset_id = str(uuid.uuid4())
-        part1_wav = self._audio_path(part1_asset_id)
-        part2_wav = self._audio_path(part2_asset_id)
+        part1_spec_file = self._spec_path(part1_asset_id)
+        part2_spec_file = self._spec_path(part2_asset_id)
 
-        slice_info = slice_wav_lossless(
-            src_wav=src_wav,
-            split_ms=int(split_ms),
-            out_part1=part1_wav,
-            out_part2=part2_wav,
-            smart_snap=smart_snap,
-        )
-        effective_split_ms = int(slice_info["effective_split_ms"])
-        p1_info = slice_info["part1"]
-        p2_info = slice_info["part2"]
-        p1_dur = int(p1_info["duration_ms"])
-        p2_dur = int(p2_info["duration_ms"])
+        p1_spec_path: str | None = None
+        p2_spec_path: str | None = None
+        split_sample = 0
 
-        compute_spectrogram(part1_wav, self._spec_path(part1_asset_id))
-        compute_spectrogram(part2_wav, self._spec_path(part2_asset_id))
+        if has_audio:
+            assert asset is not None
+            src_wav = Path(asset["file_path"])
+            part1_wav = self._audio_path(part1_asset_id)
+            part2_wav = self._audio_path(part2_asset_id)
+
+            slice_info = slice_wav_lossless(
+                src_wav=src_wav,
+                split_ms=int(split_ms),
+                out_part1=part1_wav,
+                out_part2=part2_wav,
+                smart_snap=smart_snap,
+            )
+            effective_split_ms = int(slice_info["effective_split_ms"])
+            split_sample = int(slice_info["split_sample"])
+            p1_info = slice_info["part1"]
+            p2_info = slice_info["part2"]
+            p1_dur = int(p1_info["duration_ms"])
+            p2_dur = int(p2_info["duration_ms"])
+
+            compute_spectrogram(part1_wav, part1_spec_file)
+            compute_spectrogram(part2_wav, part2_spec_file)
+            p1_spec_path = str(part1_spec_file)
+            p2_spec_path = str(part2_spec_file)
+
+            part1_audio_asset = {
+                "id": part1_asset_id,
+                "file_path": p1_info["file_path"],
+                "sample_rate": p1_info["sample_rate"],
+                "channels": p1_info["channels"],
+                "duration_ms": p1_dur,
+                "sha256": p1_info["sha256"],
+                "audio_discarded": False,
+            }
+            part2_audio_asset = {
+                "id": part2_asset_id,
+                "file_path": p2_info["file_path"],
+                "sample_rate": p2_info["sample_rate"],
+                "channels": p2_info["channels"],
+                "duration_ms": p2_dur,
+                "sha256": p2_info["sha256"],
+                "audio_discarded": False,
+            }
+        else:
+            if has_spec:
+                spec_slice = slice_spectrogram_binary(
+                    src_spec=Path(str(detail["spectrogram_path"])),
+                    split_ms=int(split_ms),
+                    out_part1=part1_spec_file,
+                    out_part2=part2_spec_file,
+                    smart_snap=smart_snap,
+                )
+                effective_split_ms = int(spec_slice["effective_split_ms"])
+                split_sample = int(spec_slice["split_frame"])
+                p1_dur = int(spec_slice["part1"]["duration_ms"])
+                p2_dur = int(spec_slice["part2"]["duration_ms"])
+                p1_spec_path = str(part1_spec_file)
+                p2_spec_path = str(part2_spec_file)
+            else:
+                effective_split_ms = int(split_ms)
+                split_sample = 0
+                p1_dur = effective_split_ms
+                p2_dur = max(1, total_duration_ms - effective_split_ms)
+                p1_spec_path = None
+                p2_spec_path = None
+
+            part1_audio_asset = {
+                "id": part1_asset_id,
+                "file_path": "",
+                "sample_rate": 16000,
+                "channels": 1,
+                "duration_ms": p1_dur,
+                "sha256": "",
+                "audio_discarded": True,
+            }
+            part2_audio_asset = {
+                "id": part2_asset_id,
+                "file_path": "",
+                "sample_rate": 16000,
+                "channels": 1,
+                "duration_ms": p2_dur,
+                "sha256": "",
+                "audio_discarded": True,
+            }
 
         p1_clip_id = str(uuid.uuid4())
         p2_clip_id = str(uuid.uuid4())
@@ -1052,22 +1195,29 @@ class OpenPlaudService:
         start_idx = self.repo.get_next_split_index(base_title)
         engine = detail["transcription_engine"]
 
+        part1_rec_dict: dict[str, Any] = {
+            "title": f"split_{start_idx}: {base_title}",
+            "status": "ready",
+            "transcription_engine": engine,
+            "total_duration_ms": p1_dur,
+            "is_stitched": False,
+            "spectrogram_path": p1_spec_path,
+        }
+        part2_rec_dict: dict[str, Any] = {
+            "title": f"split_{start_idx + 1}: {base_title}",
+            "status": "ready",
+            "transcription_engine": engine,
+            "total_duration_ms": p2_dur,
+            "is_stitched": False,
+            "spectrogram_path": p2_spec_path,
+        }
+        if not has_audio:
+            part1_rec_dict["active_audio_asset_id"] = None
+            part2_rec_dict["active_audio_asset_id"] = None
+
         part1_bundle = {
-            "recording": {
-                "title": f"split_{start_idx}: {base_title}",
-                "status": "ready",
-                "transcription_engine": engine,
-                "total_duration_ms": p1_dur,
-                "is_stitched": False,
-            },
-            "audio_asset": {
-                "id": part1_asset_id,
-                "file_path": p1_info["file_path"],
-                "sample_rate": p1_info["sample_rate"],
-                "channels": p1_info["channels"],
-                "duration_ms": p1_dur,
-                "sha256": p1_info["sha256"],
-            },
+            "recording": part1_rec_dict,
+            "audio_asset": part1_audio_asset,
             "clips": [
                 {
                     "id": p1_clip_id,
@@ -1086,21 +1236,8 @@ class OpenPlaudService:
         }
 
         part2_bundle = {
-            "recording": {
-                "title": f"split_{start_idx + 1}: {base_title}",
-                "status": "ready",
-                "transcription_engine": engine,
-                "total_duration_ms": p2_dur,
-                "is_stitched": False,
-            },
-            "audio_asset": {
-                "id": part2_asset_id,
-                "file_path": p2_info["file_path"],
-                "sample_rate": p2_info["sample_rate"],
-                "channels": p2_info["channels"],
-                "duration_ms": p2_dur,
-                "sha256": p2_info["sha256"],
-            },
+            "recording": part2_rec_dict,
+            "audio_asset": part2_audio_asset,
             "clips": [
                 {
                     "id": p2_clip_id,
@@ -1124,11 +1261,16 @@ class OpenPlaudService:
             part2_bundle=part2_bundle,
             keep_original=keep_original,
         )
+        if has_audio and self.settings.auto_discard_audio:
+            self._discard_audio_for_recording(part1_detail["id"])
+            self._discard_audio_for_recording(part2_detail["id"])
+            part1_detail = self.get_recording_detail(part1_detail["id"])
+            part2_detail = self.get_recording_detail(part2_detail["id"])
         self._emit_recording_updated(part1_detail["id"], "ready")
         self._emit_recording_updated(part2_detail["id"], "ready")
         return {
             "effective_split_ms": effective_split_ms,
-            "split_sample": int(slice_info["split_sample"]),
+            "split_sample": split_sample,
             "boundary_repolish_suggested": boundary_repolish_suggested,
             "part1": part1_detail,
             "part2": part2_detail,
@@ -1146,38 +1288,101 @@ class OpenPlaudService:
         if len(recording_ids) < 2:
             raise ValueError("At least 2 recording IDs are required to stitch.")
 
-        details: list[dict[str, Any]] = []
-        clip_inputs: list[dict[str, Any]] = []
-        for rid in recording_ids:
-            detail = self.get_recording_detail(rid)
-            asset = detail.get("audio_asset")
-            if asset is None:
-                raise ValueError(f"Recording has no active audio asset: {rid}")
-            wav_path = Path(asset["file_path"])
-            if not wav_path.is_file():
-                raise ValueError(f"Audio file missing for recording {rid}: {wav_path}")
-            segs = detail["segments"]
-            clip_inputs.append(
-                {
-                    "wav_path": wav_path,
-                    "speech_start_ms": int(segs[0]["start_ms"]) if segs else None,
-                    "speech_end_ms": int(segs[-1]["end_ms"]) if segs else None,
-                }
-            )
-            details.append(detail)
+        details: list[dict[str, Any]] = [
+            self.get_recording_detail(rid) for rid in recording_ids
+        ]
+        all_have_audio = all(bool(d.get("has_audio")) for d in details)
 
         new_asset_id = str(uuid.uuid4())
-        out_wav = self._audio_path(new_asset_id)
-        stitch_info = stitch_wavs_smart(
-            clips=clip_inputs,
-            out_wav=out_wav,
-            trim_dead_air=trim_dead_air,
-            pause_gap_ms=int(pause_gap_ms),
-            fade_ms=int(fade_ms),
-            normalize_loudness=normalize_loudness,
-        )
-        new_dur_ms = int(stitch_info["duration_ms"])
-        compute_spectrogram(out_wav, self._spec_path(new_asset_id))
+        out_spec = self._spec_path(new_asset_id)
+        merged_spec_path: str | None = None
+
+        if all_have_audio:
+            clip_inputs: list[dict[str, Any]] = []
+            for detail in details:
+                asset = detail["audio_asset"]
+                segs = detail["segments"]
+                clip_inputs.append(
+                    {
+                        "wav_path": Path(asset["file_path"]),
+                        "speech_start_ms": int(segs[0]["start_ms"]) if segs else None,
+                        "speech_end_ms": int(segs[-1]["end_ms"]) if segs else None,
+                    }
+                )
+            out_wav = self._audio_path(new_asset_id)
+            stitch_info = stitch_wavs_smart(
+                clips=clip_inputs,
+                out_wav=out_wav,
+                trim_dead_air=trim_dead_air,
+                pause_gap_ms=int(pause_gap_ms),
+                fade_ms=int(fade_ms),
+                normalize_loudness=normalize_loudness,
+            )
+            new_dur_ms = int(stitch_info["duration_ms"])
+            compute_spectrogram(out_wav, out_spec)
+            merged_spec_path = str(out_spec)
+            clip_mappings = stitch_info["clip_mappings"]
+            stitched_audio_asset = {
+                "id": new_asset_id,
+                "file_path": stitch_info["file_path"],
+                "sample_rate": stitch_info["sample_rate"],
+                "channels": stitch_info["channels"],
+                "duration_ms": new_dur_ms,
+                "sha256": stitch_info["sha256"],
+                "audio_discarded": False,
+            }
+        else:
+            all_have_spec = all(bool(d.get("has_spectrogram")) for d in details)
+            if all_have_spec:
+                spec_entries: list[dict[str, Any]] = []
+                for detail in details:
+                    segs = detail["segments"]
+                    spec_entries.append(
+                        {
+                            "spec_path": Path(str(detail["spectrogram_path"])),
+                            "speech_start_ms": int(segs[0]["start_ms"]) if segs else None,
+                            "speech_end_ms": int(segs[-1]["end_ms"]) if segs else None,
+                            "duration_ms": int(detail.get("total_duration_ms") or 0),
+                        }
+                    )
+                stitch_info = stitch_spectrograms_binary(
+                    spec_entries=spec_entries,
+                    out_spec=out_spec,
+                    trim_dead_air=trim_dead_air,
+                    pause_gap_ms=int(pause_gap_ms),
+                )
+                new_dur_ms = int(stitch_info["duration_ms"])
+                clip_mappings = stitch_info["clip_mappings"]
+                merged_spec_path = str(out_spec)
+            else:
+                cursor_ms = 0
+                clip_mappings = []
+                for idx, detail in enumerate(details):
+                    if idx > 0 and pause_gap_ms > 0:
+                        cursor_ms += int(pause_gap_ms)
+                    src_dur = max(1, int(detail.get("total_duration_ms") or 0))
+                    clip_mappings.append(
+                        {
+                            "index": idx,
+                            "trim_start_ms": 0,
+                            "trim_end_ms": src_dur,
+                            "timeline_start_ms": cursor_ms,
+                            "timeline_end_ms": cursor_ms + src_dur,
+                        }
+                    )
+                    cursor_ms += src_dur
+                new_dur_ms = cursor_ms
+                merged_spec_path = None
+
+            stitched_audio_asset = {
+                "id": new_asset_id,
+                "file_path": "",
+                "sample_rate": 16000,
+                "channels": 1,
+                "duration_ms": new_dur_ms,
+                "sha256": "",
+                "audio_discarded": True,
+            }
 
         merged_clips: list[dict[str, Any]] = []
         merged_segments: list[dict[str, Any]] = []
@@ -1185,7 +1390,7 @@ class OpenPlaudService:
         active_providers: list[str] = []
         any_active_rev = False
 
-        for idx, (src_detail, mapping) in enumerate(zip(details, stitch_info["clip_mappings"])):
+        for idx, (src_detail, mapping) in enumerate(zip(details, clip_mappings)):
             clip_id = str(uuid.uuid4())
             tl_start = int(mapping["timeline_start_ms"])
             tl_end = int(mapping["timeline_end_ms"])
@@ -1193,11 +1398,19 @@ class OpenPlaudService:
             trim_end = int(mapping["trim_end_ms"])
             offset = tl_start - trim_start
 
+            src_clip_asset_id = src_detail.get("active_audio_asset_id")
+            if not src_clip_asset_id:
+                src_clips = src_detail.get("clips") or []
+                if src_clips and src_clips[0].get("source_asset_id"):
+                    src_clip_asset_id = src_clips[0]["source_asset_id"]
+                else:
+                    src_clip_asset_id = new_asset_id
+
             merged_clips.append(
                 {
                     "id": clip_id,
                     "order_index": idx,
-                    "source_asset_id": src_detail["active_audio_asset_id"],
+                    "source_asset_id": src_clip_asset_id,
                     "source_start_ms": trim_start,
                     "source_end_ms": trim_end,
                     "timeline_start_ms": tl_start,
@@ -1272,53 +1485,66 @@ class OpenPlaudService:
         )
         engine = details[0]["transcription_engine"]
 
+        stitched_rec_dict: dict[str, Any] = {
+            "title": rec_title,
+            "status": "ready",
+            "transcription_engine": engine,
+            "total_duration_ms": new_dur_ms,
+            "is_stitched": True,
+            "spectrogram_path": merged_spec_path,
+        }
+        if not all_have_audio:
+            stitched_rec_dict["active_audio_asset_id"] = None
+
         stitched_bundle = {
-            "recording": {
-                "title": rec_title,
-                "status": "ready",
-                "transcription_engine": engine,
-                "total_duration_ms": new_dur_ms,
-                "is_stitched": True,
-            },
-            "audio_asset": {
-                "id": new_asset_id,
-                "file_path": stitch_info["file_path"],
-                "sample_rate": stitch_info["sample_rate"],
-                "channels": stitch_info["channels"],
-                "duration_ms": new_dur_ms,
-                "sha256": stitch_info["sha256"],
-            },
+            "recording": stitched_rec_dict,
+            "audio_asset": stitched_audio_asset,
             "clips": merged_clips,
             "segments": merged_segments,
             "revisions": revisions,
             "active_revision_id": active_revision_id,
         }
         stitched_detail = self.repo.commit_stitch_atomic(stitched_bundle)
+        if all_have_audio and self.settings.auto_discard_audio:
+            self._discard_audio_for_recording(stitched_detail["id"])
+            stitched_detail = self.get_recording_detail(stitched_detail["id"])
         self._emit_recording_updated(stitched_detail["id"], "ready")
         return stitched_detail
 
     def get_recording_audio_path(self, recording_id: str) -> Path:
         detail = self.get_recording_detail(recording_id)
+        if not detail.get("has_audio"):
+            raise KeyError("Audio was discarded for this recording.")
         asset = detail.get("audio_asset")
         if asset is None:
-            raise ValueError(f"Recording has no active audio asset: {recording_id}")
+            raise KeyError("Audio was discarded for this recording.")
         wav_path = Path(asset["file_path"])
         if not wav_path.is_file():
-            raise KeyError(f"Audio file not found for recording {recording_id}")
+            raise KeyError("Audio was discarded for this recording.")
         return wav_path
 
     def _ensure_spectrogram_file(self, recording_id: str) -> Path:
         detail = self.get_recording_detail(recording_id)
-        asset = detail.get("audio_asset")
-        if asset is None:
-            raise ValueError(f"Recording has no active audio asset: {recording_id}")
-        spec_path = self._spec_path(asset["id"])
-        if not spec_path.is_file():
-            wav_path = Path(asset["file_path"])
-            if not wav_path.is_file():
-                raise KeyError(f"Audio file not found for recording {recording_id}")
-            compute_spectrogram(wav_path, spec_path)
-        return spec_path
+        spec_raw = detail.get("spectrogram_path")
+        if spec_raw and str(spec_raw).strip():
+            spec_candidate = Path(str(spec_raw))
+            if spec_candidate.is_file():
+                return spec_candidate
+
+        if detail.get("has_audio"):
+            asset = detail.get("audio_asset")
+            if asset is not None:
+                legacy_spec = self._spec_path(asset["id"])
+                if legacy_spec.is_file():
+                    self.repo.set_recording_spectrogram_path(recording_id, str(legacy_spec))
+                    return legacy_spec
+                wav_path = Path(asset["file_path"])
+                if wav_path.is_file():
+                    compute_spectrogram(wav_path, legacy_spec)
+                    self.repo.set_recording_spectrogram_path(recording_id, str(legacy_spec))
+                    return legacy_spec
+
+        raise KeyError("Spectrogram not available for this recording.")
 
     def get_spectrogram_info(self, recording_id: str) -> dict[str, Any]:
         spec_path = self._ensure_spectrogram_file(recording_id)

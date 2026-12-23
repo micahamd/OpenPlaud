@@ -37,6 +37,7 @@ from backend.app.schemas import (
     RecordingsListResponse,
     RefinementPromptResponse,
     RefineRequest,
+    RefreshStatesResponse,
     RetranscribeRequest,
     SettingsResponse,
     SettingsUpdateRequest,
@@ -199,6 +200,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 fade_ms=body.fade_ms,
                 normalize_loudness=body.normalize_loudness,
             )
+        except Exception as exc:
+            raise _handle_service_error(exc) from exc
+
+    @application.post("/api/recordings/refresh-states", response_model=RefreshStatesResponse)
+    def refresh_recording_states() -> dict[str, Any]:
+        try:
+            return service.refresh_recording_states()
         except Exception as exc:
             raise _handle_service_error(exc) from exc
 
