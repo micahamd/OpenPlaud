@@ -14,6 +14,7 @@ export interface LibraryViewProps {
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onSelectRecording: (id: string) => void;
+  onDeleteRecording: (id: string) => void;
   onImportFile: (file: File) => void;
   isImporting: boolean;
   theme: "light" | "dark";
@@ -49,6 +50,7 @@ export function LibraryView({
   searchQuery,
   onSearchChange,
   onSelectRecording,
+  onDeleteRecording,
   onImportFile,
   isImporting,
   theme,
@@ -281,97 +283,116 @@ export function LibraryView({
               rec.active_provider !== null ? providerLabel(rec.active_provider) : null;
 
             return (
-              <button
+              <div
                 key={rec.id}
-                type="button"
                 role="listitem"
-                disabled={isRowDisabled}
                 className={[
-                  "library-row",
+                  "library-row-wrap",
                   isActive || (selectMode && isSelectedForStitch) ? "active" : "",
                   rec.archived ? "archived" : "",
                 ]
                   .filter(Boolean)
                   .join(" ")}
-                style={
-                  isRowDisabled
-                    ? { opacity: 0.5, cursor: "not-allowed" }
-                    : undefined
-                }
-                aria-current={isActive ? "true" : undefined}
-                aria-pressed={selectMode ? isSelectedForStitch : undefined}
-                onClick={() => {
-                  if (selectMode) {
-                    if (canSelectForStitch) {
-                      onToggleStitchItem(rec.id);
-                    }
-                  } else {
-                    onSelectRecording(rec.id);
-                  }
-                }}
               >
-                {selectMode && (
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      width: 22,
-                      height: 22,
-                      borderRadius: "50%",
-                      flexShrink: 0,
-                      marginTop: 1,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      fontSize: 11.5,
-                      fontWeight: 650,
-                      fontVariantNumeric: "tabular-nums",
-                      border: isSelectedForStitch
-                        ? "1px solid var(--accent)"
-                        : "1.5px solid var(--border)",
-                      background: isSelectedForStitch
-                        ? "var(--accent)"
-                        : "var(--bg)",
-                      color: isSelectedForStitch
-                        ? theme === "dark"
-                          ? "#0f1419"
-                          : "#ffffff"
-                        : "var(--muted)",
+                <button
+                  type="button"
+                  disabled={isRowDisabled}
+                  className="library-row"
+                  style={
+                    isRowDisabled
+                      ? { opacity: 0.5, cursor: "not-allowed" }
+                      : undefined
+                  }
+                  aria-current={isActive ? "true" : undefined}
+                  aria-pressed={selectMode ? isSelectedForStitch : undefined}
+                  onClick={() => {
+                    if (selectMode) {
+                      if (canSelectForStitch) {
+                        onToggleStitchItem(rec.id);
+                      }
+                    } else {
+                      onSelectRecording(rec.id);
+                    }
+                  }}
+                >
+                  {selectMode && (
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: 22,
+                        height: 22,
+                        borderRadius: "50%",
+                        flexShrink: 0,
+                        marginTop: 1,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: 11.5,
+                        fontWeight: 650,
+                        fontVariantNumeric: "tabular-nums",
+                        border: isSelectedForStitch
+                          ? "1px solid var(--accent)"
+                          : "1.5px solid var(--border)",
+                        background: isSelectedForStitch
+                          ? "var(--accent)"
+                          : "var(--bg)",
+                        color: isSelectedForStitch
+                          ? theme === "dark"
+                            ? "#0f1419"
+                            : "#ffffff"
+                          : "var(--muted)",
+                      }}
+                    >
+                      {isSelectedForStitch ? stitchIndex + 1 : ""}
+                    </span>
+                  )}
+
+                  <div className="library-row-body">
+                    <div className="library-row-title">
+                      {rec.title || "Untitled Recording"}
+                    </div>
+
+                    <div className="library-row-meta">
+                      <span>{formatRelativeDate(rec.created_at)}</span>
+                      <span aria-hidden="true">&middot;</span>
+                      <span style={{ fontVariantNumeric: "tabular-nums" }}>
+                        {formatDuration(rec.total_duration_ms)}
+                      </span>
+                    </div>
+
+                    <div className="library-row-meta">
+                      {renderStatusBadge(rec)}
+                      <span className="pill">
+                        {engineLabel(rec.transcription_engine)}
+                      </span>
+                      {rec.is_stitched && <span className="pill">Stitched</span>}
+                      {revisionTag && (
+                        <span className="pill pill-accent">{revisionTag}</span>
+                      )}
+                      {rec.archived && <span className="pill">Archived</span>}
+                    </div>
+
+                    {rec.preview_text && (
+                      <div className="library-row-preview">{rec.preview_text}</div>
+                    )}
+                  </div>
+                </button>
+
+                {!selectMode && (
+                  <button
+                    type="button"
+                    className="library-row-delete"
+                    aria-label={`Delete ${rec.title}`}
+                    title="Delete recording"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteRecording(rec.id);
                     }}
                   >
-                    {isSelectedForStitch ? stitchIndex + 1 : ""}
-                  </span>
+                    &times;
+                  </button>
                 )}
-
-                <div className="library-row-body">
-                  <div className="library-row-title">
-                    {rec.title || "Untitled Recording"}
-                  </div>
-
-                  <div className="library-row-meta">
-                    <span>{formatRelativeDate(rec.created_at)}</span>
-                    <span aria-hidden="true">&middot;</span>
-                    <span style={{ fontVariantNumeric: "tabular-nums" }}>
-                      {formatDuration(rec.total_duration_ms)}
-                    </span>
-                  </div>
-
-                  <div className="library-row-meta">
-                    {renderStatusBadge(rec)}
-                    <span className="pill">
-                      {engineLabel(rec.transcription_engine)}
-                    </span>
-                    {rec.is_stitched && <span className="pill">Stitched</span>}
-                    {revisionTag && (
-                      <span className="pill pill-accent">{revisionTag}</span>
-                    )}
-                    {rec.archived && <span className="pill">Archived</span>}
-                  </div>
-
-                  {rec.preview_text && (
-                    <div className="library-row-preview">{rec.preview_text}</div>
-                  )}
-                </div>
-              </button>
+              </div>
             );
           })
         )}

@@ -143,6 +143,7 @@ function App() {
 
   // Refs for async lifecycle & cleanup
   const selectedIdRef = useRef<string | null>(null);
+  const selectedStatusRef = useRef<string | null>(null);
   const activeRecordingIdRef = useRef<string | null>(null);
   const debouncedQueryRef = useRef("");
   const detailRequestSeqRef = useRef(0);
@@ -161,6 +162,10 @@ function App() {
   useEffect(() => {
     selectedIdRef.current = selectedId;
   }, [selectedId]);
+
+  useEffect(() => {
+    selectedStatusRef.current = selectedRecording?.status ?? null;
+  }, [selectedRecording?.status]);
 
   useEffect(() => {
     activeRecordingIdRef.current = activeRecordingId;
@@ -327,6 +332,19 @@ function App() {
   useEffect(() => {
     void refreshList(debouncedQuery);
   }, [debouncedQuery, refreshList]);
+
+  // Fallback polling while any recording is transcribing
+  const hasTranscribingRecordings = recordings.some(
+    (rec) => rec.status === "transcribing",
+  );
+
+  useEffect(() => {
+    if (!hasTranscribingRecordings) return;
+    const timer = window.setInterval(() => {
+      void refreshList();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [hasTranscribingRecordings, refreshList]);
 
   const applySelectedDetail = useCallback(
     (detail: RecordingDetail, opts?: { preserveViewMode?: boolean; resetPlayback?: boolean }) => {
@@ -535,6 +553,61 @@ function App() {
     },
     [closeWs, handleTerminalRecordingEvent, refreshList, startFallbackPoll],
   );
+
+  // Global recording status WebSocket
+  useEffect(() => {
+    const cleanup = api.connectGlobalEventsWs((ev) => {
+      if (!mountedRef.current) return;
+      void refreshList();
+      if (ev.recording_id !== selectedIdRef.current) return;
+
+      if (ev.status === "deleted") {
+        cancelPreview();
+        if (wsRecordingIdRef.current === ev.recording_id) {
+          closeWs();
+        }
+        if (pollRecordingIdRef.current === ev.recording_id) {
+          clearPoll();
+        }
+        if (activeRecordingIdRef.current === ev.recording_id) {
+          setActiveRecordingId(null);
+          setElapsedMs(0);
+          setLevelRms(0);
+        }
+        if (audioRef.current) {
+          audioRef.current.pause();
+        }
+        setSelectedId(null);
+        setSelectedRecording(null);
+        setTitleDraft("");
+        setIsEditing(false);
+        setSplitMode(false);
+        setLiveSegments([]);
+        setLivePartial(null);
+        setCurrentTimeMs(0);
+        setIsPlaying(false);
+        setMobileView("library");
+        setSelectedForStitch((prev) => prev.filter((item) => item !== ev.recording_id));
+        return;
+      }
+
+      if (ev.status !== selectedStatusRef.current) {
+        if (ev.status === "ready" || ev.status === "error") {
+          void handleTerminalRecordingEvent(ev.recording_id, ev.status);
+        } else {
+          void fetchRecordingDetail(ev.recording_id, { preserveViewMode: true });
+        }
+      }
+    });
+    return cleanup;
+  }, [
+    cancelPreview,
+    clearPoll,
+    closeWs,
+    fetchRecordingDetail,
+    handleTerminalRecordingEvent,
+    refreshList,
+  ]);
 
   // Select recording from library
   const handleSelectRecording = useCallback(
@@ -1007,7 +1080,7 @@ function App() {
           showToast("Polished with Google.", "info");
         }
       } else if (usedProvider === "local_llm") {
-        showToast("Polished with Local LLM.", "info");
+        showToast("Polished with Ollama.", "info");
       } else {
         showToast("Polished with Stub.", "info");
       }
@@ -1088,45 +1161,53 @@ function App() {
     ],
   );
 
-  // Delete recording
-  const handleDeleteRecording = useCallback(async () => {
-    const rec = selectedRecording;
-    if (!rec) return;
-    setMoreMenuOpen(false);
-    const confirmed = window.confirm(
-      `Delete "${rec.title || "Untitled Recording"}"? This cannot be undone.`,
-    );
-    if (!confirmed) return;
+  // Delete recording (immediate, no confirmation dialog)
+  const handleDeleteRecording = useCallback(
+    async (id: string) => {
+      setMoreMenuOpen(false);
+      if (selectedIdRef.current === id) {
+        cancelPreview();
+        if (audioRef.current) {
+          audioRef.current.pause();
+        }
+      }
+      if (wsRecordingIdRef.current === id) {
+        closeWs();
+      }
+      if (pollRecordingIdRef.current === id) {
+        clearPoll();
+      }
+      const wasActive = activeRecordingIdRef.current === id;
+      if (wasActive) {
+        setActiveRecordingId(null);
+        setElapsedMs(0);
+        setLevelRms(0);
+      }
 
-    cancelPreview();
-    if (wsRecordingIdRef.current === rec.id) {
-      closeWs();
-    }
-    if (pollRecordingIdRef.current === rec.id) {
-      clearPoll();
-    }
-    if (activeRecordingIdRef.current === rec.id) {
-      setActiveRecordingId(null);
-    }
-
-    try {
-      await api.deleteRecording(rec.id);
-      if (!mountedRef.current) return;
-      setSelectedId(null);
-      setSelectedRecording(null);
-      setTitleDraft("");
-      setIsEditing(false);
-      setSplitMode(false);
-      setLiveSegments([]);
-      setLivePartial(null);
-      setMobileView("library");
-      setSelectedForStitch((prev) => prev.filter((item) => item !== rec.id));
-      await refreshList();
-      showToast("Recording deleted.", "info");
-    } catch (err) {
-      showToast(errorMessage(err, "Failed to delete recording."), "error");
-    }
-  }, [cancelPreview, clearPoll, closeWs, refreshList, selectedRecording, showToast]);
+      try {
+        await api.deleteRecording(id);
+        if (!mountedRef.current) return;
+        if (selectedIdRef.current === id) {
+          setSelectedId(null);
+          setSelectedRecording(null);
+          setTitleDraft("");
+          setIsEditing(false);
+          setSplitMode(false);
+          setLiveSegments([]);
+          setLivePartial(null);
+          setCurrentTimeMs(0);
+          setIsPlaying(false);
+          setMobileView("library");
+        }
+        setSelectedForStitch((prev) => prev.filter((item) => item !== id));
+        await refreshList();
+        showToast("Deleted recording.", "info");
+      } catch (err) {
+        showToast(errorMessage(err, "Failed to delete recording."), "error");
+      }
+    },
+    [cancelPreview, clearPoll, closeWs, refreshList, showToast],
+  );
 
   // Stitch flow
   const handleToggleSelectMode = useCallback(() => {
@@ -1220,6 +1301,19 @@ function App() {
     return out;
   }, [selectedRecording]);
 
+  const activeProviderLabel = useMemo(() => {
+    const provider = settings?.default_refinement_provider ?? "google_agy";
+    if (provider === "google_agy") {
+      return `Google · ${settings?.agy_model || "gemini-helium-low"}`;
+    }
+    if (provider === "local_llm") {
+      return settings?.local_llm_model
+        ? `Ollama · ${settings.local_llm_model}`
+        : "Ollama";
+    }
+    return "Deterministic Stub";
+  }, [settings]);
+
   const hasActiveRevision = Boolean(selectedRecording?.active_revision);
   const canOperateOnAudio =
     selectedRecording !== null &&
@@ -1234,6 +1328,9 @@ function App() {
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         onSelectRecording={handleSelectRecording}
+        onDeleteRecording={(id) => {
+          void handleDeleteRecording(id);
+        }}
         onImportFile={(file) => {
           void handleImportFile(file);
         }}
@@ -1474,7 +1571,7 @@ function App() {
                           color: "var(--record)",
                         }}
                         onClick={() => {
-                          void handleDeleteRecording();
+                          void handleDeleteRecording(selectedRecording.id);
                         }}
                       >
                         Delete
@@ -1549,6 +1646,8 @@ function App() {
             {selectedRecording.status === "ready" && !isEditing && (
               <CleanupButton
                 busy={isPolishing}
+                promptSummary={settings?.polish_prompt_summary}
+                activeProviderLabel={activeProviderLabel}
                 onClick={() => {
                   void handlePolish();
                 }}

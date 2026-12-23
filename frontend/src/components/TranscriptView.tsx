@@ -86,17 +86,25 @@ export function TranscriptView({
     [activeRevision],
   );
 
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const editSessionKey = `${recording.id}:${activeRevision?.id ?? "raw"}:${isEditing ? "1" : "0"}`;
+  const [draftState, setDraftState] = useState<{
+    sessionKey: string;
+    values: Record<string, string>;
+  }>({ sessionKey: editSessionKey, values: {} });
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
 
-  useEffect(() => {
-    if (!isEditing) return;
-    const nextDrafts: Record<string, string> = {};
+  const drafts = useMemo<Record<string, string>>(() => {
+    const out: Record<string, string> = {};
+    const overrides =
+      draftState.sessionKey === editSessionKey ? draftState.values : null;
     for (const seg of recording.segments) {
-      nextDrafts[seg.id] = activeRevision?.segment_map[seg.id] ?? seg.raw_text;
+      out[seg.id] =
+        overrides && Object.prototype.hasOwnProperty.call(overrides, seg.id)
+          ? overrides[seg.id]
+          : (activeRevision?.segment_map[seg.id] ?? seg.raw_text);
     }
-    setDrafts(nextDrafts);
-  }, [isEditing, recording.id, recording.segments, activeRevision]);
+    return out;
+  }, [recording.segments, activeRevision, draftState, editSessionKey]);
 
   useEffect(() => {
     if (!isEditing) return;
@@ -419,7 +427,13 @@ export function TranscriptView({
                 disabled={isSavingEdit}
                 onChange={(e) => {
                   const val = e.target.value;
-                  setDrafts((prev) => ({ ...prev, [seg.id]: val }));
+                  setDraftState((prev) => ({
+                    sessionKey: editSessionKey,
+                    values: {
+                      ...(prev.sessionKey === editSessionKey ? prev.values : {}),
+                      [seg.id]: val,
+                    },
+                  }));
                   autoResizeTextarea(e.currentTarget);
                 }}
               />

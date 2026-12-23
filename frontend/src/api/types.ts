@@ -34,6 +34,40 @@ export interface SettingsData {
   live_transcription_enabled: boolean;
   local_llm_base_url: string;
   local_llm_model: string | null;
+  polish_prompt_summary?: string;
+}
+
+export interface ModelOption {
+  id: string;
+  label: string;
+  size_bytes?: number;
+  is_embedding?: boolean;
+}
+
+export interface GoogleModelsResponse {
+  available: boolean;
+  models: ModelOption[];
+  default_model: string;
+  error: string | null;
+}
+
+export interface OllamaModelsResponse {
+  running: boolean;
+  source: string;
+  base_url: string;
+  models: ModelOption[];
+  error: string | null;
+}
+
+export interface RefinementPromptResponse {
+  prompt_version: string;
+  prompt_summary: string;
+}
+
+export interface GlobalWsEvent {
+  type: "recording_updated";
+  recording_id: string;
+  status: string;
 }
 
 export interface SettingsUpdate {

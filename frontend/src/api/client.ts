@@ -1,10 +1,14 @@
 import type {
   AsrEngine,
   AudioDevice,
+  GlobalWsEvent,
   GoogleAuthStatus,
+  GoogleModelsResponse,
   HealthData,
+  OllamaModelsResponse,
   RecordingDetail,
   RecordingSummary,
+  RefinementPromptResponse,
   RefinementProvider,
   SettingsData,
   SettingsUpdate,
@@ -125,6 +129,18 @@ export const api = {
 
   getGoogleAuthStatus(): Promise<GoogleAuthStatus> {
     return requestJson<GoogleAuthStatus>("/api/auth/google/status");
+  },
+
+  listGoogleModels(): Promise<GoogleModelsResponse> {
+    return requestJson<GoogleModelsResponse>("/api/models/google");
+  },
+
+  listOllamaModels(): Promise<OllamaModelsResponse> {
+    return requestJson<OllamaModelsResponse>("/api/models/ollama");
+  },
+
+  getRefinementPrompt(): Promise<RefinementPromptResponse> {
+    return requestJson<RefinementPromptResponse>("/api/refinement/prompt");
   },
 
   async listRecordings(q?: string, includeArchived = false): Promise<RecordingSummary[]> {
@@ -323,6 +339,43 @@ export const api = {
       try {
         const parsed = JSON.parse(String(event.data)) as WsEvent;
         onEvent(parsed);
+      } catch {
+        // Ignore malformed event payloads
+      }
+    };
+
+    socket.onclose = () => {
+      if (!closedByCaller && onClose) {
+        onClose();
+      }
+    };
+
+    return () => {
+      closedByCaller = true;
+      if (
+        socket.readyState === WebSocket.OPEN ||
+        socket.readyState === WebSocket.CONNECTING
+      ) {
+        socket.close();
+      }
+    };
+  },
+
+  connectGlobalEventsWs(
+    onEvent: (ev: GlobalWsEvent) => void,
+    onClose?: () => void,
+  ): () => void {
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${protocol}//${window.location.host}/ws/events`;
+    let closedByCaller = false;
+    const socket = new WebSocket(wsUrl);
+
+    socket.onmessage = (event) => {
+      try {
+        const parsed = JSON.parse(String(event.data)) as GlobalWsEvent;
+        if (parsed && parsed.type === "recording_updated") {
+          onEvent(parsed);
+        }
       } catch {
         // Ignore malformed event payloads
       }

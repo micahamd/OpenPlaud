@@ -128,19 +128,23 @@ export function SpectrogramEditor({
   const offscreenRef = useRef<HTMLCanvasElement | null>(null);
   const isDraggingRef = useRef(false);
 
-  const [spec, setSpec] = useState<SpectrogramData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [specState, setSpecState] = useState<{
+    recordingId: string;
+    data: SpectrogramData | null;
+    error: string | null;
+  } | null>(null);
   const [zoom, setZoom] = useState<ZoomLevel>(1);
   const [smartSnap, setSmartSnap] = useState(true);
   const [keepOriginal, setKeepOriginal] = useState(true);
   const [viewportWidth, setViewportWidth] = useState(720);
 
+  const isCurrentState = specState !== null && specState.recordingId === recordingId;
+  const spec = isCurrentState ? specState.data : null;
+  const error = isCurrentState ? specState.error : null;
+  const loading = !isCurrentState;
+
   useEffect(() => {
     let aborted = false;
-    setLoading(true);
-    setError(null);
-    setSpec(null);
     offscreenRef.current = null;
 
     api
@@ -148,14 +152,12 @@ export function SpectrogramEditor({
       .then((data) => {
         if (aborted) return;
         offscreenRef.current = buildOffscreenSpectrogram(data);
-        setSpec(data);
-        setLoading(false);
+        setSpecState({ recordingId, data, error: null });
       })
       .catch((err: unknown) => {
         if (aborted) return;
         const message = err instanceof Error ? err.message : "Failed to load spectrogram";
-        setError(message);
-        setLoading(false);
+        setSpecState({ recordingId, data: null, error: message });
       });
 
     return () => {
@@ -238,7 +240,7 @@ export function SpectrogramEditor({
 
     const imageHeight = CANVAS_HEIGHT - BOTTOM_AXIS_HEIGHT;
 
-    if (offscreenRef.current) {
+    if (spec && offscreenRef.current) {
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(offscreenRef.current, 0, 0, logicalWidth, imageHeight);
     }

@@ -1,14 +1,38 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../api/client";
 import type {
   AsrEngine,
   AudioDevice,
   GoogleAuthStatus,
+  GoogleModelsResponse,
+  OllamaModelsResponse,
   RefinementProvider,
   SettingsData,
   SettingsUpdate,
 } from "../api/types";
 
 const DEFAULT_LOCAL_LLM_BASE_URL = "http://127.0.0.1:11434";
+const DEFAULT_AGY_MODEL = "gemini-helium-low";
+
+function RefreshIcon({ spinning }: { spinning: boolean }) {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={spinning ? "icon-spin" : undefined}
+      aria-hidden="true"
+    >
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <polyline points="21 3 21 9 15 9" />
+    </svg>
+  );
+}
 
 export interface SettingsModalProps {
   open: boolean;
@@ -43,14 +67,27 @@ function SettingsModalContent({
   const [localLlmBaseUrlDraft, setLocalLlmBaseUrlDraft] = useState<string | null>(
     null,
   );
-  const [localLlmModelDraft, setLocalLlmModelDraft] = useState<string | null>(
+  const [googleModels, setGoogleModels] = useState<GoogleModelsResponse | null>(
     null,
   );
+  const [isRefreshingGoogleModels, setIsRefreshingGoogleModels] = useState(false);
+  const [ollamaModels, setOllamaModels] = useState<OllamaModelsResponse | null>(
+    null,
+  );
+  const [isRefreshingOllamaModels, setIsRefreshingOllamaModels] = useState(false);
+  const [fallbackPromptSummary, setFallbackPromptSummary] = useState<string | null>(
+    null,
+  );
+
+  const currentRefinementProvider: RefinementProvider =
+    settings?.default_refinement_provider ?? "google_agy";
 
   const localLlmBaseUrl =
     localLlmBaseUrlDraft ??
     (settings?.local_llm_base_url || DEFAULT_LOCAL_LLM_BASE_URL);
-  const localLlmModel = localLlmModelDraft ?? (settings?.local_llm_model ?? "");
+
+  const promptSummary =
+    settings?.polish_prompt_summary ?? fallbackPromptSummary ?? null;
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -61,6 +98,118 @@ function SettingsModalContent({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
+
+  useEffect(() => {
+    if (settings?.polish_prompt_summary) return;
+    let cancelled = false;
+    void api
+      .getRefinementPrompt()
+      .then((res) => {
+        if (!cancelled) {
+          setFallbackPromptSummary(res.prompt_summary);
+        }
+      })
+      .catch(() => {
+        // Leave empty if unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings?.polish_prompt_summary]);
+
+  const fetchGoogleModels = useCallback(async () => {
+    setIsRefreshingGoogleModels(true);
+    try {
+      const res = await api.listGoogleModels();
+      setGoogleModels(res);
+    } catch (err) {
+      setGoogleModels({
+        available: false,
+        models: [],
+        default_model: DEFAULT_AGY_MODEL,
+        error:
+          err instanceof Error ? err.message : "Failed to load Google models.",
+      });
+    } finally {
+      setIsRefreshingGoogleModels(false);
+    }
+  }, []);
+
+  const fetchOllamaModels = useCallback(async () => {
+    setIsRefreshingOllamaModels(true);
+    try {
+      const res = await api.listOllamaModels();
+      setOllamaModels(res);
+    } catch (err) {
+      setOllamaModels({
+        running: false,
+        source: "none",
+        base_url: DEFAULT_LOCAL_LLM_BASE_URL,
+        models: [],
+        error:
+          err instanceof Error ? err.message : "Failed to load Ollama models.",
+      });
+    } finally {
+      setIsRefreshingOllamaModels(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (currentRefinementProvider !== "google_agy") return;
+    let cancelled = false;
+    void api
+      .listGoogleModels()
+      .then((res) => {
+        if (!cancelled) {
+          setGoogleModels(res);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setGoogleModels({
+            available: false,
+            models: [],
+            default_model: DEFAULT_AGY_MODEL,
+            error:
+              err instanceof Error
+                ? err.message
+                : "Failed to load Google models.",
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentRefinementProvider]);
+
+  useEffect(() => {
+    if (currentRefinementProvider !== "local_llm") return;
+    let cancelled = false;
+    void api
+      .listOllamaModels()
+      .then((res) => {
+        if (!cancelled) {
+          setOllamaModels(res);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setOllamaModels({
+            running: false,
+            source: "none",
+            base_url: DEFAULT_LOCAL_LLM_BASE_URL,
+            models: [],
+            error:
+              err instanceof Error
+                ? err.message
+                : "Failed to load Ollama models.",
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentRefinementProvider]);
 
   const applyUpdate = async (patch: SettingsUpdate): Promise<boolean> => {
     setIsSaving(true);
@@ -90,17 +239,25 @@ function SettingsModalContent({
     void applyUpdate({ default_refinement_provider: provider });
   };
 
-  const handleSaveLocalLlm = async () => {
+  const handleGoogleModelChange = (model: string) => {
+    if (!settings || !model || settings.agy_model === model) return;
+    void applyUpdate({ agy_model: model });
+  };
+
+  const handleOllamaModelChange = (model: string) => {
+    if (!settings) return;
+    const next = model || null;
+    if (settings.local_llm_model === next) return;
+    void applyUpdate({ local_llm_model: next });
+  };
+
+  const handleSaveOllamaUrl = async () => {
     if (!settings || isSaving) return;
     const trimmedBaseUrl = localLlmBaseUrl.trim() || DEFAULT_LOCAL_LLM_BASE_URL;
-    const trimmedModel = localLlmModel.trim();
-    const ok = await applyUpdate({
-      local_llm_base_url: trimmedBaseUrl,
-      local_llm_model: trimmedModel || null,
-    });
+    const ok = await applyUpdate({ local_llm_base_url: trimmedBaseUrl });
     if (ok) {
       setLocalLlmBaseUrlDraft(null);
-      setLocalLlmModelDraft(null);
+      void fetchOllamaModels();
     }
   };
 
@@ -127,8 +284,22 @@ function SettingsModalContent({
   };
 
   const currentEngine: AsrEngine = settings?.default_asr_engine ?? "earlybird";
-  const currentRefinementProvider: RefinementProvider =
-    settings?.default_refinement_provider ?? "google_agy";
+  const currentAgyModel = settings?.agy_model || DEFAULT_AGY_MODEL;
+  const currentOllamaModel = settings?.local_llm_model ?? "";
+  const googleModelOptions = googleModels?.models ?? [];
+  const hasCurrentAgyModelInList = googleModelOptions.some(
+    (m) => m.id === currentAgyModel,
+  );
+  const ollamaModelOptions = ollamaModels?.models ?? [];
+  const hasCurrentOllamaModelInList =
+    currentOllamaModel !== "" &&
+    ollamaModelOptions.some((m) => m.id === currentOllamaModel);
+  const googleModelsLoading =
+    isRefreshingGoogleModels ||
+    (currentRefinementProvider === "google_agy" && googleModels === null);
+  const ollamaModelsLoading =
+    isRefreshingOllamaModels ||
+    (currentRefinementProvider === "local_llm" && ollamaModels === null);
   const liveCaptionsEnabled = settings?.live_transcription_enabled ?? false;
   const currentDeviceValue =
     settings?.default_input_device === null ||
@@ -235,69 +406,176 @@ function SettingsModalContent({
               }
             >
               <option value="google_agy">Google (Antigravity CLI)</option>
+              <option value="local_llm">Local (Ollama)</option>
               <option value="stub">Deterministic Stub</option>
-              <option value="local_llm">Local LLM (future)</option>
             </select>
             <span className="field-help">
               Provider used when clicking Polish with AI on a recording.
             </span>
           </div>
 
-          {settings?.default_refinement_provider === "local_llm" && (
-            <div
-              className="field-row"
-              style={{
-                padding: 12,
-                borderRadius: "var(--radius-sm)",
-                background: "var(--surface-subtle)",
-                border: "1px solid var(--border)",
-                gap: 10,
-              }}
-            >
+          {currentRefinementProvider === "google_agy" && (
+            <div className="settings-subcard">
               <div className="field-row">
-                <label htmlFor="settings-local-llm-url" className="field-label">
-                  Local LLM Base URL
+                <label htmlFor="settings-google-model" className="field-label">
+                  Google Model
                 </label>
-                <input
-                  id="settings-local-llm-url"
-                  type="url"
-                  className="text-input"
-                  value={localLlmBaseUrl}
-                  placeholder={DEFAULT_LOCAL_LLM_BASE_URL}
-                  disabled={isSaving}
-                  onChange={(e) => setLocalLlmBaseUrlDraft(e.target.value)}
-                />
-              </div>
-
-              <div className="field-row">
-                <label htmlFor="settings-local-llm-model" className="field-label">
-                  Local LLM Model Name
-                </label>
-                <input
-                  id="settings-local-llm-model"
-                  type="text"
-                  className="text-input"
-                  value={localLlmModel}
-                  placeholder="llama3.2:3b"
-                  disabled={isSaving}
-                  onChange={(e) => setLocalLlmModelDraft(e.target.value)}
-                />
-              </div>
-
-              <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  disabled={isSaving}
-                  onClick={() => {
-                    void handleSaveLocalLlm();
-                  }}
-                >
-                  Save Local LLM
-                </button>
+                <div className="row-inline" style={{ gap: 6 }}>
+                  <select
+                    id="settings-google-model"
+                    className="select-input"
+                    style={{ flex: "1 1 auto", minWidth: 0 }}
+                    value={currentAgyModel}
+                    disabled={!settings || isSaving}
+                    onChange={(e) => handleGoogleModelChange(e.target.value)}
+                  >
+                    {!hasCurrentAgyModelInList && (
+                      <option value={currentAgyModel}>{currentAgyModel}</option>
+                    )}
+                    {googleModelOptions.map((model) => (
+                      <option key={model.id} value={model.id}>
+                        {model.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-icon btn-sm"
+                    aria-label="Refresh Google models"
+                    title="Refresh Google models"
+                    disabled={googleModelsLoading}
+                    onClick={() => {
+                      void fetchGoogleModels();
+                    }}
+                  >
+                    <RefreshIcon spinning={googleModelsLoading} />
+                  </button>
+                </div>
+                {googleModels?.error && (
+                  <span className="field-help" style={{ color: "var(--warn-ink)" }}>
+                    {googleModels.error}
+                  </span>
+                )}
               </div>
             </div>
           )}
+
+          {currentRefinementProvider === "local_llm" && (
+            <div className="settings-subcard">
+              <div className="field-row">
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <label htmlFor="settings-ollama-model" className="field-label">
+                    Ollama Model
+                  </label>
+                  {ollamaModels && (
+                    <span
+                      className={
+                        ollamaModels.running
+                          ? "pill pill-accent"
+                          : "pill pill-warn"
+                      }
+                    >
+                      {ollamaModels.running
+                        ? "Ollama running"
+                        : ollamaModels.source === "cli"
+                          ? "Ollama offline (CLI list)"
+                          : "Ollama offline"}
+                    </span>
+                  )}
+                </div>
+                <div className="row-inline" style={{ gap: 6 }}>
+                  <select
+                    id="settings-ollama-model"
+                    className="select-input"
+                    style={{ flex: "1 1 auto", minWidth: 0 }}
+                    value={currentOllamaModel}
+                    disabled={!settings || isSaving}
+                    onChange={(e) => handleOllamaModelChange(e.target.value)}
+                  >
+                    <option value="">
+                      {ollamaModelOptions.length === 0
+                        ? ollamaModelsLoading
+                          ? "Loading models..."
+                          : "No Ollama models found"
+                        : "Select a model..."}
+                    </option>
+                    {currentOllamaModel !== "" &&
+                      !hasCurrentOllamaModelInList && (
+                        <option value={currentOllamaModel}>
+                          {currentOllamaModel}
+                        </option>
+                      )}
+                    {ollamaModelOptions.map((model) => (
+                      <option key={model.id} value={model.id}>
+                        {model.label}
+                        {model.is_embedding ? " [embedding]" : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-icon btn-sm"
+                    aria-label="Refresh Ollama models"
+                    title="Refresh Ollama models"
+                    disabled={ollamaModelsLoading}
+                    onClick={() => {
+                      void fetchOllamaModels();
+                    }}
+                  >
+                    <RefreshIcon spinning={ollamaModelsLoading} />
+                  </button>
+                </div>
+                {ollamaModels?.error && (
+                  <span className="field-help" style={{ color: "var(--warn-ink)" }}>
+                    {ollamaModels.error}
+                  </span>
+                )}
+              </div>
+
+              <div className="field-row">
+                <label htmlFor="settings-local-llm-url" className="field-label">
+                  Ollama Base URL
+                </label>
+                <div className="row-inline" style={{ gap: 6 }}>
+                  <input
+                    id="settings-local-llm-url"
+                    type="url"
+                    className="text-input"
+                    style={{ flex: "1 1 auto", minWidth: 0 }}
+                    value={localLlmBaseUrl}
+                    placeholder={DEFAULT_LOCAL_LLM_BASE_URL}
+                    disabled={isSaving}
+                    onChange={(e) => setLocalLlmBaseUrlDraft(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={isSaving}
+                    onClick={() => {
+                      void handleSaveOllamaUrl();
+                    }}
+                  >
+                    Save URL
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="prompt-readonly-card">
+            <span className="field-label">Polish with AI Prompt (Hardcoded)</span>
+            <p className="prompt-readonly-text">
+              {promptSummary ?? "Loading prompt..."}
+            </p>
+          </div>
 
           <div className="field-row">
             <span className="field-label">Live In-Vivo Captions</span>
