@@ -81,6 +81,7 @@ class AudioRecorder:
         self._frames_written: int = 0
         self._capture_sr: int = int(target_sr)
         self._is_recording: bool = False
+        self._is_paused: bool = False
         self._stopped: bool = False
         self._stop_result: dict | None = None
         self._last_flush_time: float = 0.0
@@ -90,6 +91,25 @@ class AudioRecorder:
     def is_recording(self) -> bool:
         with self._lock:
             return self._is_recording
+
+    @property
+    def is_paused(self) -> bool:
+        with self._lock:
+            return self._is_paused
+
+    def pause(self) -> None:
+        """Pause frame capture and active elapsed duration tracking."""
+        with self._lock:
+            if not self._is_recording:
+                raise RuntimeError("AudioRecorder is not recording.")
+            self._is_paused = True
+
+    def resume(self) -> None:
+        """Resume frame capture and active elapsed duration tracking."""
+        with self._lock:
+            if not self._is_recording:
+                raise RuntimeError("AudioRecorder is not recording.")
+            self._is_paused = False
 
     @property
     def elapsed_ms(self) -> int:
@@ -146,23 +166,37 @@ class AudioRecorder:
         with self._lock:
             if not self._is_recording or self._sf is None:
                 return
-            self._sf.write(pcm16)
-            self._frames_written += int(pcm16.shape[0])
             now = time.monotonic()
-            if now - self._last_flush_time >= self.flush_interval_s:
-                self._sf.flush()
-                self._last_flush_time = now
-            if self.level_callback is not None and (now - self._last_level_time) >= _LEVEL_INTERVAL_S:
-                self._last_level_time = now
-                elapsed_ms = int(round(self._frames_written * 1000 / self.target_sr))
-                cb = self.level_callback
-                payload = {
-                    "type": "level",
-                    "rms": rms,
-                    "peak": peak,
-                    "elapsed_ms": elapsed_ms,
-                }
-            pcm_cb = self.pcm_callback
+            if self._is_paused:
+                if self.level_callback is not None and (now - self._last_level_time) >= _LEVEL_INTERVAL_S:
+                    self._last_level_time = now
+                    elapsed_ms = int(round(self._frames_written * 1000 / self.target_sr))
+                    cb = self.level_callback
+                    payload = {
+                        "type": "level",
+                        "rms": 0.0,
+                        "peak": 0.0,
+                        "elapsed_ms": elapsed_ms,
+                        "is_paused": True,
+                    }
+            else:
+                self._sf.write(pcm16)
+                self._frames_written += int(pcm16.shape[0])
+                if now - self._last_flush_time >= self.flush_interval_s:
+                    self._sf.flush()
+                    self._last_flush_time = now
+                if self.level_callback is not None and (now - self._last_level_time) >= _LEVEL_INTERVAL_S:
+                    self._last_level_time = now
+                    elapsed_ms = int(round(self._frames_written * 1000 / self.target_sr))
+                    cb = self.level_callback
+                    payload = {
+                        "type": "level",
+                        "rms": rms,
+                        "peak": peak,
+                        "elapsed_ms": elapsed_ms,
+                        "is_paused": False,
+                    }
+                pcm_cb = self.pcm_callback
 
         if pcm_cb is not None and mono_clipped.size > 0:
             try:
@@ -196,6 +230,7 @@ class AudioRecorder:
             self._stop_result = None
             self._last_flush_time = time.monotonic()
             self._last_level_time = 0.0
+            self._is_paused = False
             self._is_recording = True
 
         stream: sd.InputStream | None = None
@@ -233,6 +268,7 @@ class AudioRecorder:
                     pass
             with self._lock:
                 self._is_recording = False
+                self._is_paused = False
                 self._stream = None
                 if self._sf is not None:
                     try:
@@ -262,6 +298,7 @@ class AudioRecorder:
 
         with self._lock:
             self._is_recording = False
+            self._is_paused = False
             sound_file = self._sf
             self._sf = None
             if sound_file is not None:

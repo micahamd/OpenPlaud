@@ -17,6 +17,9 @@ class SettingsUpdateRequest(BaseModel):
     default_refinement_provider: RefinementProviderLiteral | None = None
     live_transcription_enabled: bool | None = None
     auto_discard_audio: bool | None = None
+    auto_chunk_seconds: int | None = Field(default=None, ge=0)
+    rolling_buffer_enabled: bool | None = None
+    hybrid_uncertainty_routing: bool | None = None
     local_llm_base_url: str | None = None
     local_llm_model: str | None = None
     smtp_host: str | None = None
@@ -71,6 +74,12 @@ class HealthResponse(BaseModel):
     version: str = "0.1.0"
 
 
+class PauseResumeResponse(BaseModel):
+    id: str
+    is_paused: bool
+    elapsed_ms: int
+
+
 class DevicesResponse(BaseModel):
     devices: list[dict[str, Any]]
 
@@ -82,6 +91,9 @@ class SettingsResponse(BaseModel):
     default_refinement_provider: RefinementProviderLiteral
     live_transcription_enabled: bool
     auto_discard_audio: bool
+    auto_chunk_seconds: int = 480
+    rolling_buffer_enabled: bool = False
+    hybrid_uncertainty_routing: bool = True
     local_llm_base_url: str
     local_llm_model: str | None = None
     smtp_host: str | None = None

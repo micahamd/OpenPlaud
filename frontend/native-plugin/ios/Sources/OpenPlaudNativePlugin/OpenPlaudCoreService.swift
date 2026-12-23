@@ -1,5 +1,8 @@
 import AVFoundation
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 final class OpenPlaudCoreService {
     private static let settingsPrefix = "com.micahamd.openplaud.settings."
@@ -7,6 +10,9 @@ final class OpenPlaudCoreService {
     private static let keyDefaultRefinementProvider = settingsPrefix + "default_refinement_provider"
     private static let keyAutoDiscardAudio = settingsPrefix + "auto_discard_audio"
     private static let keyLiveTranscriptionEnabled = settingsPrefix + "live_transcription_enabled"
+    private static let keyAutoChunkSeconds = settingsPrefix + "auto_chunk_seconds"
+    private static let keyRollingBufferEnabled = settingsPrefix + "rolling_buffer_enabled"
+    private static let keyHybridUncertaintyRouting = settingsPrefix + "hybrid_uncertainty_routing"
     private static let keySmtpHost = settingsPrefix + "smtp_host"
     private static let keySmtpPort = settingsPrefix + "smtp_port"
     private static let keySmtpUsername = settingsPrefix + "smtp_username"
@@ -42,9 +48,93 @@ final class OpenPlaudCoreService {
     /// Optional injectable transcription handler for deterministic unit testing.
     var transcribeOverride: ((URL, Int, String) async throws -> [SegmentResultItem])?
 
+    static let sharedLock = NSLock()
+    private static var _sharedActive: OpenPlaudCoreService?
+    private static var _pendingIntentAction: String?
+
+    private static func withSharedLock<T>(_ body: () throws -> T) rethrows -> T {
+        sharedLock.lock()
+        defer { sharedLock.unlock() }
+        return try body()
+    }
+
+    static var sharedActive: OpenPlaudCoreService? {
+        get { withSharedLock { _sharedActive } }
+        set { withSharedLock { _sharedActive = newValue } }
+    }
+
+    static var pendingIntentAction: String? {
+        get { withSharedLock { _pendingIntentAction } }
+        set { withSharedLock { _pendingIntentAction = newValue } }
+    }
+
+    func consumePendingIntentAction() -> String? {
+        Self.withSharedLock {
+            let action = Self._pendingIntentAction
+            Self._pendingIntentAction = nil
+            return action
+        }
+    }
+
+    private struct ActiveRecordingMeta {
+        var baseTitle: String
+        var engine: String
+        var chunkIndex: Int
+    }
+
+    private final class RecordingSessionBox {
+        private let lock = NSLock()
+        private var _currentRecordingId: String
+        private var _currentAssetId: String
+        private var _pendingAssetIds: [String] = []
+        let baseTitle: String
+        let engine: String
+
+        private func withLock<T>(_ body: () throws -> T) rethrows -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            return try body()
+        }
+
+        init(recordingId: String, assetId: String, baseTitle: String, engine: String) {
+            self._currentRecordingId = recordingId
+            self._currentAssetId = assetId
+            self.baseTitle = baseTitle
+            self.engine = engine
+        }
+
+        var currentRecordingId: String {
+            withLock { _currentRecordingId }
+        }
+
+        func enqueueNextAssetId(_ assetId: String) {
+            withLock {
+                _pendingAssetIds.append(assetId)
+            }
+        }
+
+        func advance(to newRecordingId: String) -> String {
+            withLock {
+                let completedAsset = _currentAssetId
+                _currentRecordingId = newRecordingId
+                if !_pendingAssetIds.isEmpty {
+                    _currentAssetId = _pendingAssetIds.removeFirst()
+                }
+                return completedAsset
+            }
+        }
+
+        func peekCompletedAssetId() -> String {
+            withLock { _currentAssetId }
+        }
+    }
+
     private let stateLock = NSLock()
+    let rollingBufferService = RollingBufferService()
     private var recorders: [String: AudioRecorderService] = [:]
     private var recorderAssets: [String: String] = [:]
+    private var activeRecordingMeta: [String: ActiveRecordingMeta] = [:]
+    private var sessionBoxes: [String: RecordingSessionBox] = [:]
     private var liveSessionStops: [String: () async -> Void] = [:]
     private var lastQueueTask: Task<Void, Never>?
 
@@ -57,7 +147,8 @@ final class OpenPlaudCoreService {
     init(
         baseURL: URL? = nil,
         userDefaults: UserDefaults = .standard,
-        keychain: KeychainHelper = .shared
+        keychain: KeychainHelper = .shared,
+        registerAsShared: Bool = false
     ) throws {
         let resolvedBase: URL
         if let baseURL = baseURL {
@@ -82,12 +173,20 @@ final class OpenPlaudCoreService {
             try fm.createDirectory(at: audioDir, withIntermediateDirectories: true)
             try fm.createDirectory(at: spectrogramDir, withIntermediateDirectories: true)
             try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            AudioRecorderService.applyBackgroundReadableFileProtection(to: resolvedBase)
+            AudioRecorderService.applyBackgroundReadableFileProtection(to: audioDir)
+            AudioRecorderService.applyBackgroundReadableFileProtection(to: spectrogramDir)
+            AudioRecorderService.applyBackgroundReadableFileProtection(to: tmpDir)
         } catch {
             throw OpenPlaudError.ioError("Failed to create OpenPlaud storage directories: \(error.localizedDescription)")
         }
 
         let dbURL = resolvedBase.appendingPathComponent("openplaud.db")
         self.db = try RecordingDatabase(dbURL: dbURL)
+
+        if registerAsShared || baseURL == nil {
+            Self.sharedActive = self
+        }
     }
 
     // MARK: - Settings Accessors
@@ -112,6 +211,28 @@ final class OpenPlaudCoreService {
             return true
         }
         return userDefaults.bool(forKey: Self.keyLiveTranscriptionEnabled)
+    }
+
+    var autoChunkSeconds: Int {
+        if userDefaults.object(forKey: Self.keyAutoChunkSeconds) == nil {
+            return 480
+        }
+        let val = userDefaults.integer(forKey: Self.keyAutoChunkSeconds)
+        return val >= 0 ? val : 480
+    }
+
+    var rollingBufferEnabled: Bool {
+        if userDefaults.object(forKey: Self.keyRollingBufferEnabled) == nil {
+            return false
+        }
+        return userDefaults.bool(forKey: Self.keyRollingBufferEnabled)
+    }
+
+    var hybridUncertaintyRouting: Bool {
+        if userDefaults.object(forKey: Self.keyHybridUncertaintyRouting) == nil {
+            return true
+        }
+        return userDefaults.bool(forKey: Self.keyHybridUncertaintyRouting)
     }
 
     var smtpHost: String? {
@@ -256,6 +377,9 @@ final class OpenPlaudCoreService {
             "vad_max_segment_ms": 25000,
             "live_transcription_enabled": liveTranscriptionEnabled,
             "auto_discard_audio": autoDiscardAudio,
+            "auto_chunk_seconds": autoChunkSeconds,
+            "rolling_buffer_enabled": rollingBufferEnabled,
+            "hybrid_uncertainty_routing": hybridUncertaintyRouting,
             "local_llm_base_url": "",
             "local_llm_model": NSNull(),
             "smtp_host": host ?? NSNull(),
@@ -290,6 +414,34 @@ final class OpenPlaudCoreService {
         }
         if let liveEnabled = updates["live_transcription_enabled"] as? Bool {
             userDefaults.set(liveEnabled, forKey: Self.keyLiveTranscriptionEnabled)
+        }
+        if let rawChunkSeconds = updates["auto_chunk_seconds"] {
+            let parsed: Int?
+            if let intVal = rawChunkSeconds as? Int {
+                parsed = intVal
+            } else if let numVal = rawChunkSeconds as? NSNumber {
+                parsed = numVal.intValue
+            } else {
+                parsed = nil
+            }
+            if let seconds = parsed {
+                guard seconds >= 0 else {
+                    throw OpenPlaudError.invalidArgument("auto_chunk_seconds must be >= 0.")
+                }
+                userDefaults.set(seconds, forKey: Self.keyAutoChunkSeconds)
+            }
+        }
+        if let rollingEnabled = updates["rolling_buffer_enabled"] as? Bool {
+            userDefaults.set(rollingEnabled, forKey: Self.keyRollingBufferEnabled)
+            let isIdle = withStateLock { recorders.isEmpty }
+            if rollingEnabled && isIdle {
+                try? rollingBufferService.start()
+            } else if !rollingEnabled {
+                rollingBufferService.stop()
+            }
+        }
+        if let hybridRouting = updates["hybrid_uncertainty_routing"] as? Bool {
+            userDefaults.set(hybridRouting, forKey: Self.keyHybridUncertaintyRouting)
         }
         if updates.keys.contains("smtp_host") {
             setNullableString(updates["smtp_host"], forKey: Self.keySmtpHost)
@@ -410,6 +562,8 @@ final class OpenPlaudCoreService {
         let (activeRecorder, stopLive): (AudioRecorderService?, (() async -> Void)?) = withStateLock {
             let activeRecorder = recorders.removeValue(forKey: id)
             recorderAssets.removeValue(forKey: id)
+            activeRecordingMeta.removeValue(forKey: id)
+            sessionBoxes.removeValue(forKey: id)
             let stopLive = liveSessionStops.removeValue(forKey: id)
             return (activeRecorder, stopLive)
         }
@@ -481,6 +635,26 @@ final class OpenPlaudCoreService {
         ]
     }
 
+    // MARK: - Background Task Helpers
+
+    #if canImport(UIKit) && os(iOS)
+    private func beginBackgroundTaskIfSupported(name: String) -> UIBackgroundTaskIdentifier {
+        var taskId: UIBackgroundTaskIdentifier = .invalid
+        taskId = UIApplication.shared.beginBackgroundTask(withName: name) {
+            if taskId != .invalid {
+                UIApplication.shared.endBackgroundTask(taskId)
+                taskId = .invalid
+            }
+        }
+        return taskId
+    }
+
+    private func endBackgroundTaskIfSupported(_ taskId: UIBackgroundTaskIdentifier) {
+        guard taskId != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(taskId)
+    }
+    #endif
+
     // MARK: - Recording & Import
 
     func startRecording(title: String? = nil, engine: String? = nil) async throws -> RecordingDetailRecord {
@@ -490,6 +664,11 @@ final class OpenPlaudCoreService {
             : requestedEngine
         guard chosenEngine == "apple_speech" else {
             throw OpenPlaudError.invalidArgument("Unsupported ASR engine on iOS: \(requestedEngine)")
+        }
+
+        // Disarm the rolling RAM buffer first so microphone input is free for active recording.
+        if rollingBufferService.isArmed {
+            rollingBufferService.stop()
         }
 
         let permissions = await SpeechService.requestSpeechAndMicAuthorization()
@@ -506,36 +685,20 @@ final class OpenPlaudCoreService {
         let recId = summary.id
         let assetId = newOpenPlaudID()
         let wavURL = audioURL(for: assetId)
-
-        var pcmCallback: AudioRecorderService.PCMCallback?
-        var stopLiveClosure: (() async -> Void)?
-
-        if liveTranscriptionEnabled && permissions.speech {
-            if #available(iOS 26.0, *) {
-                let session = LiveSpeechSession { [weak self] event in
-                    self?.emitRecordingEvent(recordingId: recId, payload: event)
-                }
-                do {
-                    try await session.start()
-                    pcmCallback = { buffer in
-                        session.pushBuffer(buffer)
-                    }
-                    stopLiveClosure = {
-                        await session.stop()
-                    }
-                } catch {
-                    // Continue recording cleanly without live preview if model assets are unavailable.
-                    pcmCallback = nil
-                    stopLiveClosure = nil
-                }
-            }
-        }
+        let maxChunkMs: Int? = autoChunkSeconds > 0 ? autoChunkSeconds * 1000 : nil
+        let box = RecordingSessionBox(
+            recordingId: recId,
+            assetId: assetId,
+            baseTitle: recTitle,
+            engine: chosenEngine
+        )
 
         let recorder = AudioRecorderService(
             outputURL: wavURL,
-            levelCallback: { [weak self] rms, peak, elapsedMs in
-                self?.emitRecordingEvent(
-                    recordingId: recId,
+            levelCallback: { [weak self, weak box] rms, peak, elapsedMs in
+                guard let self = self, let targetId = box?.currentRecordingId else { return }
+                self.emitRecordingEvent(
+                    recordingId: targetId,
                     payload: [
                         "type": "level",
                         "rms": rms,
@@ -544,24 +707,93 @@ final class OpenPlaudCoreService {
                     ]
                 )
             },
-            pcmCallback: pcmCallback
+            pcmCallback: nil,
+            maxChunkDurationMs: maxChunkMs,
+            nextChunkURLProvider: { [weak self, weak box] in
+                let nextAssetId = newOpenPlaudID()
+                box?.enqueueNextAssetId(nextAssetId)
+                guard let self = self else {
+                    return FileManager.default.temporaryDirectory.appendingPathComponent("\(nextAssetId).wav")
+                }
+                return self.audioURL(for: nextAssetId)
+            },
+            onChunkCompleted: { [weak self, weak box] completedWav, chunkIndex in
+                guard let self = self, let box = box else { return }
+                let oldRecId = box.currentRecordingId
+                let completedAssetId = box.peekCompletedAssetId()
+                if let nextRecId = self.handleCompletedChunk(
+                    oldRecordingId: oldRecId,
+                    completedAssetId: completedAssetId,
+                    wavInfo: completedWav,
+                    chunkIndex: chunkIndex,
+                    baseTitle: box.baseTitle,
+                    engine: box.engine,
+                    runSync: false
+                ) {
+                    _ = box.advance(to: nextRecId)
+                }
+            },
+            onForegroundSync: { [weak self] elapsedMs, isPaused, chunkIndex in
+                self?.handleForegroundSync(
+                    elapsedMs: elapsedMs,
+                    isPaused: isPaused,
+                    chunkIndex: chunkIndex
+                )
+            },
+            onWriteError: { [weak self, weak box] message in
+                guard let self = self, let targetId = box?.currentRecordingId else { return }
+                self.emitRecordingEvent(
+                    recordingId: targetId,
+                    payload: [
+                        "type": "write_error",
+                        "error": message
+                    ]
+                )
+            }
         )
 
         do {
+            // Configure AVAudioSession and start AVAudioEngine FIRST.
             try recorder.start()
         } catch {
-            if let stopLive = stopLiveClosure {
-                await stopLive()
-            }
             try? db.updateRecordingStatus(id: recId, status: "error", errorMessage: error.localizedDescription)
             emitRecordingEvent(recordingId: recId, payload: ["type": "error", "error": error.localizedDescription])
             emitGlobalUpdate(recordingId: recId, status: "error")
             throw error
         }
 
+        // Attach LiveSpeechSession AFTER AVAudioSession is active and engine is running.
+        var stopLiveClosure: (() async -> Void)?
+        if liveTranscriptionEnabled && permissions.speech {
+            if #available(iOS 26.0, *) {
+                let session = LiveSpeechSession { [weak self, weak box] event in
+                    guard let self = self, let targetId = box?.currentRecordingId else { return }
+                    self.emitRecordingEvent(recordingId: targetId, payload: event)
+                }
+                do {
+                    try await session.start()
+                    recorder.setPCMCallback { buffer in
+                        session.pushBuffer(buffer)
+                    }
+                    stopLiveClosure = {
+                        await session.stop()
+                    }
+                } catch {
+                    recorder.setPCMCallback(nil)
+                    stopLiveClosure = nil
+                }
+            }
+        }
+
         withStateLock {
             recorders[recId] = recorder
             recorderAssets[recId] = assetId
+            activeRecordingMeta[recId] = ActiveRecordingMeta(
+                baseTitle: recTitle,
+                engine: chosenEngine,
+                chunkIndex: 1
+            )
+            sessionBoxes[recId] = box
             if let stopLive = stopLiveClosure {
                 liveSessionStops[recId] = stopLive
             }
@@ -571,14 +803,382 @@ final class OpenPlaudCoreService {
         return try getRecordingDetail(id: recId)
     }
 
+    func pauseRecording(id: String) throws -> [String: Any] {
+        let recorder = withStateLock { recorders[id] }
+        guard let activeRecorder = recorder else {
+            throw OpenPlaudError.invalidArgument("Recording is not actively recording: \(id)")
+        }
+        activeRecorder.pause()
+        let state = activeRecorder.currentState()
+        emitRecordingEvent(
+            recordingId: id,
+            payload: [
+                "type": "pause_state",
+                "is_paused": state.isPaused,
+                "elapsed_ms": state.elapsedMs,
+                "part_index": state.chunkIndex
+            ]
+        )
+        emitGlobalUpdate(recordingId: id, status: "paused")
+        return [
+            "recording_id": id,
+            "is_paused": state.isPaused,
+            "elapsed_ms": state.elapsedMs,
+            "part_index": state.chunkIndex
+        ]
+    }
+
+    func resumeRecording(id: String) throws -> [String: Any] {
+        let recorder = withStateLock { recorders[id] }
+        guard let activeRecorder = recorder else {
+            throw OpenPlaudError.invalidArgument("Recording is not actively recording: \(id)")
+        }
+        activeRecorder.resume()
+        let state = activeRecorder.currentState()
+        emitRecordingEvent(
+            recordingId: id,
+            payload: [
+                "type": "pause_state",
+                "is_paused": state.isPaused,
+                "elapsed_ms": state.elapsedMs,
+                "part_index": state.chunkIndex
+            ]
+        )
+        emitGlobalUpdate(recordingId: id, status: "recording")
+        return [
+            "recording_id": id,
+            "is_paused": state.isPaused,
+            "elapsed_ms": state.elapsedMs,
+            "part_index": state.chunkIndex
+        ]
+    }
+
+    func getActiveRecordingState() -> [String: Any] {
+        let activeEntry = withStateLock { recorders.first }
+        if let (recId, recorder) = activeEntry {
+            let state = recorder.currentState()
+            return [
+                "recording_id": recId,
+                "is_paused": state.isPaused,
+                "elapsed_ms": state.elapsedMs,
+                "part_index": state.chunkIndex,
+                "rolling_buffer_armed": rollingBufferService.isArmed,
+                "rolling_buffer_ms": rollingBufferService.bufferedDurationMs
+            ]
+        }
+        return [
+            "recording_id": NSNull(),
+            "is_paused": false,
+            "elapsed_ms": 0,
+            "part_index": 0,
+            "rolling_buffer_armed": rollingBufferService.isArmed,
+            "rolling_buffer_ms": rollingBufferService.bufferedDurationMs
+        ]
+    }
+
+    func handleForegroundSync(elapsedMs: Int, isPaused: Bool, chunkIndex: Int) {
+        guard let recId = withStateLock({ recorders.keys.first }) else {
+            return
+        }
+        emitRecordingEvent(
+            recordingId: recId,
+            payload: [
+                "type": "state_sync",
+                "elapsed_ms": elapsedMs,
+                "is_paused": isPaused,
+                "part_index": chunkIndex
+            ]
+        )
+    }
+
+    func toggleRecordingFromIntent() async {
+        let activeId = withStateLock { recorders.keys.first }
+        if let recId = activeId {
+            _ = try? await stopRecording(id: recId, runSync: false)
+            emitGlobalUpdate(recordingId: recId, status: "intent_toggled")
+        } else {
+            if let started = try? await startRecording(title: nil, engine: defaultAsrEngine) {
+                emitGlobalUpdate(recordingId: started.id, status: "intent_toggled")
+            }
+        }
+    }
+
+    @discardableResult
+    private func handleCompletedChunk(
+        oldRecordingId: String,
+        completedAssetId: String,
+        wavInfo: WavInfo,
+        chunkIndex: Int,
+        baseTitle: String,
+        engine: String,
+        runSync: Bool
+    ) -> String? {
+        #if canImport(UIKit) && os(iOS)
+        let bgTaskId = beginBackgroundTaskIfSupported(name: "OpenPlaudChunkRollover")
+        defer { endBackgroundTaskIfSupported(bgTaskId) }
+        #endif
+
+        do {
+            let outcome = try finalizeCompletedChunkSync(
+                oldRecordingId: oldRecordingId,
+                completedAssetId: completedAssetId,
+                wavInfo: wavInfo,
+                chunkIndex: chunkIndex,
+                baseTitle: baseTitle,
+                engine: engine
+            )
+            if runSync {
+                let semaphore = DispatchSemaphore(value: 0)
+                Task.detached { [weak self] in
+                    defer { semaphore.signal() }
+                    await self?.runTranscription(
+                        recordingId: oldRecordingId,
+                        asset: outcome.asset,
+                        engineName: engine
+                    )
+                }
+                semaphore.wait()
+            } else {
+                Task { [weak self] in
+                    await self?.launchTranscription(
+                        recordingId: oldRecordingId,
+                        asset: outcome.asset,
+                        engineName: engine,
+                        runSync: false
+                    )
+                }
+            }
+            return outcome.nextRecordingId
+        } catch {
+            try? db.updateRecordingStatus(
+                id: oldRecordingId,
+                status: "error",
+                errorMessage: error.localizedDescription
+            )
+            emitRecordingEvent(
+                recordingId: oldRecordingId,
+                payload: ["type": "error", "error": error.localizedDescription]
+            )
+            emitGlobalUpdate(recordingId: oldRecordingId, status: "error")
+            return nil
+        }
+    }
+
+    private func finalizeCompletedChunkSync(
+        oldRecordingId: String,
+        completedAssetId: String,
+        wavInfo: WavInfo,
+        chunkIndex: Int,
+        baseTitle: String,
+        engine: String
+    ) throws -> (asset: AudioAssetRecord, nextRecordingId: String) {
+        let resolvedAssetId = nonEmpty(completedAssetId)
+            ?? URL(fileURLWithPath: wavInfo.filePath).deletingPathExtension().lastPathComponent
+        let asset = try db.createAudioAsset(
+            id: resolvedAssetId,
+            filePath: wavInfo.filePath,
+            durationMs: wavInfo.durationMs,
+            sha256: wavInfo.sha256,
+            sampleRate: wavInfo.sampleRate,
+            channels: wavInfo.channels,
+            audioDiscarded: false
+        )
+
+        let outSpec = specURL(for: asset.id)
+        _ = try SpectrogramDSP.computeSpectrogram(
+            wavURL: URL(fileURLWithPath: asset.filePath),
+            outSpecURL: outSpec
+        )
+        try db.setRecordingSpectrogramPath(recordingId: oldRecordingId, specPath: outSpec.path)
+
+        let partTitle = "\(baseTitle) (Part \(chunkIndex))"
+        _ = try db.updateRecordingMetadata(id: oldRecordingId, title: partTitle)
+        try db.updateRecordingStatus(
+            id: oldRecordingId,
+            status: "transcribing",
+            errorMessage: nil,
+            totalDurationMs: asset.durationMs,
+            activeAudioAssetId: .some(asset.id)
+        )
+
+        let nextTitle = "\(baseTitle) (Part \(chunkIndex + 1))"
+        let nextSummary = try db.createRecording(
+            title: nextTitle,
+            transcriptionEngine: engine,
+            status: "recording"
+        )
+        let nextId = nextSummary.id
+
+        withStateLock {
+            if let rec = recorders.removeValue(forKey: oldRecordingId) {
+                recorders[nextId] = rec
+            }
+            recorderAssets.removeValue(forKey: oldRecordingId)
+            if let stopLive = liveSessionStops.removeValue(forKey: oldRecordingId) {
+                liveSessionStops[nextId] = stopLive
+            }
+            activeRecordingMeta.removeValue(forKey: oldRecordingId)
+            activeRecordingMeta[nextId] = ActiveRecordingMeta(
+                baseTitle: baseTitle,
+                engine: engine,
+                chunkIndex: chunkIndex + 1
+            )
+            if let box = sessionBoxes.removeValue(forKey: oldRecordingId) {
+                sessionBoxes[nextId] = box
+            }
+        }
+
+        emitRecordingEvent(
+            recordingId: oldRecordingId,
+            payload: [
+                "type": "chunk_rolled",
+                "completed_recording_id": oldRecordingId,
+                "new_recording_id": nextId,
+                "part_index": chunkIndex + 1
+            ]
+        )
+        emitGlobalUpdate(recordingId: oldRecordingId, status: "transcribing")
+        emitGlobalUpdate(recordingId: nextId, status: "recording")
+
+        return (asset, nextId)
+    }
+
+    func simulateChunkRolloverForTest(
+        recordingId: String,
+        completedWav: WavInfo,
+        chunkIndex: Int,
+        runSync: Bool = false
+    ) throws -> (completed: RecordingDetailRecord, next: RecordingDetailRecord) {
+        let detail = try getRecordingDetail(id: recordingId)
+        let meta = withStateLock { activeRecordingMeta[recordingId] }
+        let baseTitle = meta?.baseTitle ?? detail.title
+        let engine = meta?.engine ?? detail.transcriptionEngine
+        let completedAssetId = withStateLock { recorderAssets[recordingId] }
+            ?? URL(fileURLWithPath: completedWav.filePath).deletingPathExtension().lastPathComponent
+
+        let outcome = try finalizeCompletedChunkSync(
+            oldRecordingId: recordingId,
+            completedAssetId: completedAssetId,
+            wavInfo: completedWav,
+            chunkIndex: chunkIndex,
+            baseTitle: baseTitle,
+            engine: engine
+        )
+
+        if runSync {
+            let semaphore = DispatchSemaphore(value: 0)
+            Task.detached { [weak self] in
+                defer { semaphore.signal() }
+                await self?.runTranscription(
+                    recordingId: recordingId,
+                    asset: outcome.asset,
+                    engineName: engine
+                )
+            }
+            semaphore.wait()
+        } else {
+            Task { [weak self] in
+                await self?.launchTranscription(
+                    recordingId: recordingId,
+                    asset: outcome.asset,
+                    engineName: engine,
+                    runSync: false
+                )
+            }
+        }
+
+        let completedDetail = try getRecordingDetail(id: recordingId)
+        let nextDetail = try getRecordingDetail(id: outcome.nextRecordingId)
+        return (completed: completedDetail, next: nextDetail)
+    }
+
+    func commitRollingBuffer(
+        title: String? = nil,
+        engine: String? = nil,
+        runSync: Bool = false
+    ) async throws -> RecordingDetailRecord {
+        guard rollingBufferService.ringBuffer.bufferedSampleCount > 0 else {
+            throw OpenPlaudError.invalidArgument("Rolling buffer is empty.")
+        }
+
+        let requestedEngine = nonEmpty(engine) ?? defaultAsrEngine
+        let chosenEngine = (requestedEngine == "earlybird" || requestedEngine == "google_agy")
+            ? "apple_speech"
+            : requestedEngine
+        guard chosenEngine == "apple_speech" else {
+            throw OpenPlaudError.invalidArgument("Unsupported ASR engine on iOS: \(requestedEngine)")
+        }
+
+        let recTitle = nonEmpty(title) ?? "Rolling Buffer \(Self.defaultRecordingTitle())"
+        let summary = try db.createRecording(
+            title: recTitle,
+            transcriptionEngine: chosenEngine,
+            status: "transcribing"
+        )
+        let recId = summary.id
+        let assetId = newOpenPlaudID()
+        let destWavURL = audioURL(for: assetId)
+
+        let asset: AudioAssetRecord
+        do {
+            let wavInfo = try rollingBufferService.commitToWav(destURL: destWavURL, clearAfterCommit: true)
+            asset = try db.createAudioAsset(
+                id: assetId,
+                filePath: wavInfo.filePath,
+                durationMs: wavInfo.durationMs,
+                sha256: wavInfo.sha256,
+                sampleRate: wavInfo.sampleRate,
+                channels: wavInfo.channels,
+                audioDiscarded: false
+            )
+            let outSpec = specURL(for: asset.id)
+            _ = try SpectrogramDSP.computeSpectrogram(wavURL: destWavURL, outSpecURL: outSpec)
+            try db.setRecordingSpectrogramPath(recordingId: recId, specPath: outSpec.path)
+            try db.updateRecordingStatus(
+                id: recId,
+                status: "transcribing",
+                errorMessage: nil,
+                totalDurationMs: asset.durationMs,
+                activeAudioAssetId: .some(asset.id)
+            )
+        } catch {
+            try? db.updateRecordingStatus(id: recId, status: "error", errorMessage: error.localizedDescription)
+            emitRecordingEvent(recordingId: recId, payload: ["type": "error", "error": error.localizedDescription])
+            emitGlobalUpdate(recordingId: recId, status: "error")
+            throw error
+        }
+
+        emitGlobalUpdate(recordingId: recId, status: "transcribing")
+        await launchTranscription(
+            recordingId: recId,
+            asset: asset,
+            engineName: chosenEngine,
+            runSync: runSync
+        )
+
+        let isIdle = withStateLock { recorders.isEmpty }
+        if rollingBufferEnabled && isIdle && !rollingBufferService.isArmed {
+            try? rollingBufferService.start()
+        }
+
+        return try getRecordingDetail(id: recId)
+    }
+
     func stopRecording(id: String, runSync: Bool = false) async throws -> RecordingDetailRecord {
+        #if canImport(UIKit) && os(iOS)
+        let bgTaskId = beginBackgroundTaskIfSupported(name: "OpenPlaudStopRecording")
+        defer { endBackgroundTaskIfSupported(bgTaskId) }
+        #endif
+
         let detail = try getRecordingDetail(id: id)
 
-        let (activeRecorder, savedAssetId, stopLive): (AudioRecorderService?, String?, (() async -> Void)?) = withStateLock {
+        let (activeRecorder, savedAssetId, stopLive, isNowIdle): (AudioRecorderService?, String?, (() async -> Void)?, Bool) = withStateLock {
             let activeRecorder = recorders.removeValue(forKey: id)
             let savedAssetId = recorderAssets.removeValue(forKey: id)
+            activeRecordingMeta.removeValue(forKey: id)
+            sessionBoxes.removeValue(forKey: id)
             let stopLive = liveSessionStops.removeValue(forKey: id)
-            return (activeRecorder, savedAssetId, stopLive)
+            return (activeRecorder, savedAssetId, stopLive, recorders.isEmpty)
         }
 
         guard let recorder = activeRecorder else {
@@ -625,6 +1225,11 @@ final class OpenPlaudCoreService {
             engineName: detail.transcriptionEngine,
             runSync: runSync
         )
+
+        if isNowIdle && rollingBufferEnabled && !rollingBufferService.isArmed {
+            try? rollingBufferService.start()
+        }
+
         return try getRecordingDetail(id: id)
     }
 

@@ -34,6 +34,7 @@ from backend.app.schemas import (
     HealthResponse,
     ManualEditRequest,
     OllamaModelsResponse,
+    PauseResumeResponse,
     RecordingsListResponse,
     RefinementPromptResponse,
     RefineRequest,
@@ -136,6 +137,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 engine=req.engine,
                 device_index=req.device_index,
             )
+        except Exception as exc:
+            raise _handle_service_error(exc) from exc
+
+    @application.post("/api/recordings/{recording_id}/pause", response_model=PauseResumeResponse)
+    def pause_recording(recording_id: str) -> dict[str, Any]:
+        try:
+            return service.pause_recording(recording_id)
+        except Exception as exc:
+            raise _handle_service_error(exc) from exc
+
+    @application.post("/api/recordings/{recording_id}/resume", response_model=PauseResumeResponse)
+    def resume_recording(recording_id: str) -> dict[str, Any]:
+        try:
+            return service.resume_recording(recording_id)
         except Exception as exc:
             raise _handle_service_error(exc) from exc
 

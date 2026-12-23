@@ -20,6 +20,9 @@ _PERSISTED_KEYS = (
     "default_refinement_provider",
     "live_transcription_enabled",
     "auto_discard_audio",
+    "auto_chunk_seconds",
+    "rolling_buffer_enabled",
+    "hybrid_uncertainty_routing",
     "local_llm_base_url",
     "local_llm_model",
     "smtp_host",
@@ -68,6 +71,9 @@ class Settings(BaseSettings):
     default_refinement_provider: RefinementProviderName = "google_agy"
     live_transcription_enabled: bool = True
     auto_discard_audio: bool = True
+    auto_chunk_seconds: int = 480
+    rolling_buffer_enabled: bool = False
+    hybrid_uncertainty_routing: bool = True
     local_llm_base_url: str = "http://127.0.0.1:11434"
     local_llm_model: str | None = None
 
@@ -193,6 +199,21 @@ class Settings(BaseSettings):
         ):
             self.auto_discard_audio = raw["auto_discard_audio"]
             applied["auto_discard_audio"] = self.auto_discard_audio
+        if "auto_chunk_seconds" in raw:
+            value = raw["auto_chunk_seconds"]
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                self.auto_chunk_seconds = value
+                applied["auto_chunk_seconds"] = self.auto_chunk_seconds
+        if "rolling_buffer_enabled" in raw and isinstance(
+            raw["rolling_buffer_enabled"], bool
+        ):
+            self.rolling_buffer_enabled = raw["rolling_buffer_enabled"]
+            applied["rolling_buffer_enabled"] = self.rolling_buffer_enabled
+        if "hybrid_uncertainty_routing" in raw and isinstance(
+            raw["hybrid_uncertainty_routing"], bool
+        ):
+            self.hybrid_uncertainty_routing = raw["hybrid_uncertainty_routing"]
+            applied["hybrid_uncertainty_routing"] = self.hybrid_uncertainty_routing
         if (
             "local_llm_base_url" in raw
             and isinstance(raw["local_llm_base_url"], str)
@@ -271,6 +292,27 @@ class Settings(BaseSettings):
                     )
                 current[key] = value
                 self.auto_discard_audio = value
+            elif key == "auto_chunk_seconds":
+                if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                    raise ValueError(
+                        f"auto_chunk_seconds must be a non-negative int, got {value!r}"
+                    )
+                current[key] = value
+                self.auto_chunk_seconds = value
+            elif key == "rolling_buffer_enabled":
+                if not isinstance(value, bool):
+                    raise ValueError(
+                        f"rolling_buffer_enabled must be bool, got {value!r}"
+                    )
+                current[key] = value
+                self.rolling_buffer_enabled = value
+            elif key == "hybrid_uncertainty_routing":
+                if not isinstance(value, bool):
+                    raise ValueError(
+                        f"hybrid_uncertainty_routing must be bool, got {value!r}"
+                    )
+                current[key] = value
+                self.hybrid_uncertainty_routing = value
             elif key == "local_llm_base_url":
                 if not isinstance(value, str) or not value.strip():
                     raise ValueError(
@@ -317,6 +359,15 @@ class Settings(BaseSettings):
             ),
             "auto_discard_audio": current.get(
                 "auto_discard_audio", self.auto_discard_audio
+            ),
+            "auto_chunk_seconds": current.get(
+                "auto_chunk_seconds", self.auto_chunk_seconds
+            ),
+            "rolling_buffer_enabled": current.get(
+                "rolling_buffer_enabled", self.rolling_buffer_enabled
+            ),
+            "hybrid_uncertainty_routing": current.get(
+                "hybrid_uncertainty_routing", self.hybrid_uncertainty_routing
             ),
             "local_llm_base_url": current.get("local_llm_base_url", self.local_llm_base_url),
             "local_llm_model": current.get("local_llm_model", self.local_llm_model),

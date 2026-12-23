@@ -202,6 +202,9 @@ class OpenPlaudService:
             "default_refinement_provider": self.settings.default_refinement_provider,
             "live_transcription_enabled": self.settings.live_transcription_enabled,
             "auto_discard_audio": self.settings.auto_discard_audio,
+            "auto_chunk_seconds": self.settings.auto_chunk_seconds,
+            "rolling_buffer_enabled": self.settings.rolling_buffer_enabled,
+            "hybrid_uncertainty_routing": self.settings.hybrid_uncertainty_routing,
             "local_llm_base_url": self.settings.local_llm_base_url,
             "local_llm_model": self.settings.local_llm_model,
             "smtp_host": self.settings.smtp_host,
@@ -420,6 +423,38 @@ class OpenPlaudService:
 
         self._emit_recording_updated(rec_id, "recording")
         return self.get_recording_detail(rec_id)
+
+    def pause_recording(self, recording_id: str) -> dict[str, Any]:
+        self.get_recording_detail(recording_id)
+        with self._lock:
+            recorder = self._recorders.get(recording_id)
+        if recorder is None:
+            raise ValueError(f"Recording is not actively recording: {recording_id}")
+        recorder.pause()
+        elapsed_ms = recorder.elapsed_ms
+        is_paused = recorder.is_paused
+        self.event_hub.publish(
+            recording_id,
+            {"type": "pause_state", "is_paused": is_paused, "elapsed_ms": elapsed_ms},
+        )
+        self._emit_recording_updated(recording_id, "paused")
+        return {"id": recording_id, "is_paused": is_paused, "elapsed_ms": elapsed_ms}
+
+    def resume_recording(self, recording_id: str) -> dict[str, Any]:
+        self.get_recording_detail(recording_id)
+        with self._lock:
+            recorder = self._recorders.get(recording_id)
+        if recorder is None:
+            raise ValueError(f"Recording is not actively recording: {recording_id}")
+        recorder.resume()
+        elapsed_ms = recorder.elapsed_ms
+        is_paused = recorder.is_paused
+        self.event_hub.publish(
+            recording_id,
+            {"type": "pause_state", "is_paused": is_paused, "elapsed_ms": elapsed_ms},
+        )
+        self._emit_recording_updated(recording_id, "recording")
+        return {"id": recording_id, "is_paused": is_paused, "elapsed_ms": elapsed_ms}
 
     def stop_recording(self, recording_id: str, run_sync: bool = False) -> dict[str, Any]:
         detail = self.get_recording_detail(recording_id)

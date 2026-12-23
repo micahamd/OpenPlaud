@@ -18,6 +18,10 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getRecording", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "startRecording", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stopRecording", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pauseRecording", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "resumeRecording", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "commitRollingBuffer", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getActiveRecordingState", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "importRecording", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "retranscribeRecording", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "updateRecording", returnType: CAPPluginReturnPromise),
@@ -40,7 +44,7 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
     public override func load() {
         super.load()
         do {
-            let service = try OpenPlaudCoreService()
+            let service = try OpenPlaudCoreService(registerAsShared: true)
             service.onRecordingEvent = { [weak self] payload in
                 self?.notifyListeners("recordingEvent", data: payload)
             }
@@ -49,6 +53,20 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
             }
             self.core = service
             self.initErrorMessage = nil
+
+            if let pending = service.consumePendingIntentAction() {
+                Task.detached { [weak service] in
+                    guard let service = service else { return }
+                    switch pending {
+                    case "toggle_recording":
+                        await service.toggleRecordingFromIntent()
+                    case "commit_rolling_buffer":
+                        _ = try? await service.commitRollingBuffer(title: nil, engine: nil, runSync: false)
+                    default:
+                        break
+                    }
+                }
+            }
         } catch {
             self.core = nil
             self.initErrorMessage = error.localizedDescription
@@ -99,6 +117,9 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
             "agy_model",
             "live_transcription_enabled",
             "auto_discard_audio",
+            "auto_chunk_seconds",
+            "rolling_buffer_enabled",
+            "hybrid_uncertainty_routing",
             "local_llm_base_url",
             "local_llm_model",
             "smtp_host",
@@ -214,6 +235,53 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject(error.localizedDescription)
             }
         }
+    }
+
+    @objc func pauseRecording(_ call: CAPPluginCall) {
+        guard let core = requireCore(call) else { return }
+        guard let id = call.getString("id"), !id.isEmpty else {
+            call.reject("Missing required parameter: id")
+            return
+        }
+        do {
+            let payload = try core.pauseRecording(id: id)
+            call.resolve(payload)
+        } catch {
+            call.reject(error.localizedDescription)
+        }
+    }
+
+    @objc func resumeRecording(_ call: CAPPluginCall) {
+        guard let core = requireCore(call) else { return }
+        guard let id = call.getString("id"), !id.isEmpty else {
+            call.reject("Missing required parameter: id")
+            return
+        }
+        do {
+            let payload = try core.resumeRecording(id: id)
+            call.resolve(payload)
+        } catch {
+            call.reject(error.localizedDescription)
+        }
+    }
+
+    @objc func commitRollingBuffer(_ call: CAPPluginCall) {
+        guard let core = requireCore(call) else { return }
+        let title = call.getString("title")
+        let engine = call.getString("engine")
+        Task {
+            do {
+                let detail = try await core.commitRollingBuffer(title: title, engine: engine, runSync: false)
+                call.resolve(detail.toDictionary())
+            } catch {
+                call.reject(error.localizedDescription)
+            }
+        }
+    }
+
+    @objc func getActiveRecordingState(_ call: CAPPluginCall) {
+        guard let core = requireCore(call) else { return }
+        call.resolve(core.getActiveRecordingState())
     }
 
     @objc func importRecording(_ call: CAPPluginCall) {
