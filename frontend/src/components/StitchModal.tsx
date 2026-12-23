@@ -58,10 +58,7 @@ export function StitchModal({
   }, [availableRecordings]);
 
   const readyRecordings = useMemo(
-    () =>
-      availableRecordings.filter(
-        (rec) => rec.status === "ready" && Boolean(rec.active_audio_asset_id),
-      ),
+    () => availableRecordings.filter((rec) => rec.status === "ready"),
     [availableRecordings],
   );
 

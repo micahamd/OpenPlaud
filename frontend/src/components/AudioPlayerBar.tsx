@@ -5,6 +5,8 @@ import { formatDuration } from "../utils/format";
 export interface AudioPlayerBarProps {
   audioRef: RefObject<HTMLAudioElement | null>;
   recordingId: string;
+  hasAudio: boolean;
+  hasSpectrogram: boolean;
   durationMs: number;
   currentTimeMs: number;
   isPlaying: boolean;
@@ -22,6 +24,8 @@ export interface AudioPlayerBarProps {
 export function AudioPlayerBar({
   audioRef,
   recordingId,
+  hasAudio,
+  hasSpectrogram,
   durationMs,
   currentTimeMs,
   isPlaying,
@@ -36,15 +40,42 @@ export function AudioPlayerBar({
   onPlayingChange,
 }: AudioPlayerBarProps) {
   useEffect(() => {
+    if (!hasAudio) return;
     const el = audioRef.current;
     if (el) {
       el.playbackRate = playbackRate;
     }
-  }, [audioRef, playbackRate, recordingId]);
+  }, [audioRef, hasAudio, playbackRate, recordingId]);
 
   const safeDurationMs = Math.max(0, Math.round(durationMs));
   const clampedCurrentMs = Math.min(Math.max(0, Math.round(currentTimeMs)), safeDurationMs);
   const controlsDisabled = disabled || !recordingId;
+
+  if (!hasAudio) {
+    return (
+      <div
+        className="audio-player-bar audio-discarded-bar"
+        role="region"
+        aria-label="Audio status"
+      >
+        <span className="audio-discarded-text">
+          {hasSpectrogram
+            ? "Audio discarded · text and spectrogram retained"
+            : "Audio discarded · text only"}
+        </span>
+
+        <button
+          type="button"
+          className={`btn btn-sm${splitMode ? " btn-primary" : " btn-ghost"}`}
+          aria-pressed={splitMode}
+          disabled={controlsDisabled || !hasSpectrogram}
+          onClick={onToggleSplitMode}
+        >
+          Spectrogram / Split
+        </button>
+      </div>
+    );
+  }
 
   const handleTimeUpdate = (event: SyntheticEvent<HTMLAudioElement>) => {
     onTimeUpdateMs(Math.round(event.currentTarget.currentTime * 1000));

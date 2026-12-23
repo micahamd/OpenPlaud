@@ -13,6 +13,7 @@ import type {
   RecordingSummary,
   RefinementPromptResponse,
   RefinementProvider,
+  RefreshStatesResponse,
   SettingsData,
   SettingsUpdate,
   SpectrogramData,
@@ -160,6 +161,9 @@ export const api = {
     if (Object.prototype.hasOwnProperty.call(updates, "live_transcription_enabled")) {
       payload.live_transcription_enabled = updates.live_transcription_enabled;
     }
+    if (Object.prototype.hasOwnProperty.call(updates, "auto_discard_audio")) {
+      payload.auto_discard_audio = updates.auto_discard_audio;
+    }
     if (Object.prototype.hasOwnProperty.call(updates, "local_llm_base_url")) {
       payload.local_llm_base_url = updates.local_llm_base_url;
     }
@@ -291,6 +295,13 @@ export const api = {
     return requestJson<{ deleted: boolean; id: string }>(
       `/api/recordings/${encodeURIComponent(id)}`,
       { method: "DELETE" },
+    );
+  },
+
+  refreshRecordingStates(): Promise<RefreshStatesResponse> {
+    return requestJson<RefreshStatesResponse>(
+      "/api/recordings/refresh-states",
+      { method: "POST" },
     );
   },
 

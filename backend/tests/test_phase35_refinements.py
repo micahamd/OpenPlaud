@@ -59,7 +59,7 @@ def test_sequential_split_prefix_naming_and_chained_splits(tmp_path: Path) -> No
 
 
 def test_delete_prunes_orphan_files_but_preserves_shared_assets(tmp_path: Path) -> None:
-    app = create_app(Settings(data_dir=tmp_path))
+    app = create_app(Settings(data_dir=tmp_path, auto_discard_audio=False))
     with TestClient(app) as client:
         with PHRASE1_WAV.open("rb") as fh:
             r_imp = client.post(

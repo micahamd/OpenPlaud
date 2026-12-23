@@ -12,6 +12,7 @@ import { formatDuration, formatPreciseTime } from "../utils/format";
 
 export interface SpectrogramEditorProps {
   recordingId: string;
+  hasAudio: boolean;
   durationMs: number;
   currentTimeMs: number;
   words: TranscriptWord[];
@@ -113,6 +114,7 @@ function buildOffscreenSpectrogram(spec: SpectrogramData): HTMLCanvasElement {
 
 export function SpectrogramEditor({
   recordingId,
+  hasAudio,
   durationMs,
   currentTimeMs,
   words,
@@ -309,19 +311,21 @@ export function SpectrogramEditor({
         }
       }
 
-      // Playhead line
-      const playX = Math.min(
-        logicalWidth,
-        Math.max(0, (currentTimeMs / effectiveDurationMs) * logicalWidth),
-      );
-      ctx.save();
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(playX, 0);
-      ctx.lineTo(playX, imageHeight);
-      ctx.stroke();
-      ctx.restore();
+      // Playhead line (only when raw audio is retained)
+      if (hasAudio) {
+        const playX = Math.min(
+          logicalWidth,
+          Math.max(0, (currentTimeMs / effectiveDurationMs) * logicalWidth),
+        );
+        ctx.save();
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(playX, 0);
+        ctx.lineTo(playX, imageHeight);
+        ctx.stroke();
+        ctx.restore();
+      }
 
       // Prominent draggable vertical split handle
       const splitX = Math.min(
@@ -356,7 +360,7 @@ export function SpectrogramEditor({
       ctx.fill();
       ctx.restore();
     }
-  }, [spec, logicalWidth, effectiveDurationMs, zoom, words, currentTimeMs, splitMs]);
+  }, [spec, hasAudio, logicalWidth, effectiveDurationMs, zoom, words, currentTimeMs, splitMs]);
 
   const updateSplitFromClientX = useCallback(
     (clientX: number) => {
@@ -529,24 +533,28 @@ export function SpectrogramEditor({
         }}
       >
         <div className="row-inline" style={{ flexWrap: "wrap", gap: 6 }}>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={effectiveDurationMs <= 0}
-            onClick={() => onPreviewRange(Math.max(0, splitMs - 2000), splitMs)}
-          >
-            Play 2s before
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={effectiveDurationMs <= 0}
-            onClick={() =>
-              onPreviewRange(splitMs, Math.min(effectiveDurationMs, splitMs + 2000))
-            }
-          >
-            Play 2s after
-          </button>
+          {hasAudio && (
+            <>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={effectiveDurationMs <= 0}
+                onClick={() => onPreviewRange(Math.max(0, splitMs - 2000), splitMs)}
+              >
+                Play 2s before
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={effectiveDurationMs <= 0}
+                onClick={() =>
+                  onPreviewRange(splitMs, Math.min(effectiveDurationMs, splitMs + 2000))
+                }
+              >
+                Play 2s after
+              </button>
+            </>
+          )}
         </div>
 
         <div className="row-inline" style={{ flexWrap: "wrap", gap: 12 }}>

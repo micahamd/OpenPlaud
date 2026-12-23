@@ -32,6 +32,7 @@ export interface SettingsData {
   vad_speech_pad_ms: number;
   vad_max_segment_ms: number;
   live_transcription_enabled: boolean;
+  auto_discard_audio: boolean;
   local_llm_base_url: string;
   local_llm_model: string | null;
   smtp_host: string | null;
@@ -84,6 +85,7 @@ export interface SettingsUpdate {
   default_input_device?: number | null;
   agy_model?: string;
   live_transcription_enabled?: boolean;
+  auto_discard_audio?: boolean;
   local_llm_base_url?: string;
   local_llm_model?: string | null;
   smtp_host?: string | null;
@@ -190,6 +192,9 @@ export interface RecordingSummary {
   transcription_engine: AsrEngine;
   active_audio_asset_id: string | null;
   active_revision_id: string | null;
+  spectrogram_path?: string | null;
+  has_audio: boolean;
+  has_spectrogram: boolean;
   total_duration_ms: number;
   is_stitched: boolean;
   error_message: string | null;
@@ -201,6 +206,13 @@ export interface RecordingSummary {
   preview_text: string;
 }
 
+export interface RefreshStatesResponse {
+  auto_discard_audio: boolean;
+  discarded_count: number;
+  remaining_with_audio: number;
+  recordings: RecordingSummary[];
+}
+
 export interface RecordingDetail {
   id: string;
   title: string;
@@ -208,6 +220,9 @@ export interface RecordingDetail {
   transcription_engine: AsrEngine;
   active_audio_asset_id: string | null;
   active_revision_id: string | null;
+  spectrogram_path?: string | null;
+  has_audio: boolean;
+  has_spectrogram: boolean;
   total_duration_ms: number;
   is_stitched: boolean;
   error_message: string | null;

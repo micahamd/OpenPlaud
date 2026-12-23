@@ -215,7 +215,7 @@ def test_sanitize_filename_and_plaintext_formatter() -> None:
 
 
 def test_export_txt_download_endpoint(tmp_path: Path) -> None:
-    app = create_app(Settings(data_dir=tmp_path))
+    app = create_app(Settings(data_dir=tmp_path, _env_file=None))
     with TestClient(app) as client:
         rec = _import_phrase1_earlybird(client, title="Export Test")
         rec_id = rec["id"]
@@ -274,7 +274,7 @@ def test_smtp_settings_never_leak_password(tmp_path: Path, monkeypatch: Any) -> 
     secret = "super_secret_test_value"
     monkeypatch.setenv("SMTP_PASSWORD", secret)
 
-    app = create_app(Settings(data_dir=tmp_path))
+    app = create_app(Settings(data_dir=tmp_path, _env_file=None))
     with TestClient(app) as client:
         r_patch = client.patch(
             "/api/settings",
@@ -307,7 +307,9 @@ def test_email_export_unconfigured_returns_400(tmp_path: Path, monkeypatch: Any)
     monkeypatch.delenv("SMTP_PASSWORD", raising=False)
     monkeypatch.delenv("SMTP_FROM_EMAIL", raising=False)
 
-    app = create_app(Settings(data_dir=tmp_path, smtp_host=None, smtp_password=None))
+    app = create_app(
+        Settings(data_dir=tmp_path, smtp_host=None, smtp_password=None, _env_file=None)
+    )
     with TestClient(app) as client:
         rec = _import_phrase1_earlybird(client, title="Unconfigured Email Test")
         rec_id = rec["id"]
@@ -345,7 +347,7 @@ def test_email_export_real_local_smtp_loopback_server(tmp_path: Path) -> None:
     thread.start()
 
     try:
-        app = create_app(Settings(data_dir=tmp_path))
+        app = create_app(Settings(data_dir=tmp_path, _env_file=None))
         with TestClient(app) as client:
             rec = _import_phrase1_earlybird(client, title="Loopback Test")
             rec_id = rec["id"]

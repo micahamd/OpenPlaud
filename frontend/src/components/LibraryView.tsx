@@ -25,6 +25,9 @@ export interface LibraryViewProps {
   onToggleSelectMode: () => void;
   onToggleStitchItem: (id: string) => void;
   onOpenStitchModal: () => void;
+  autoDiscardAudio: boolean;
+  isRefreshingStates: boolean;
+  onRefreshStates: () => void;
   isLoadingList: boolean;
   recorderProps: RecorderBarProps;
 }
@@ -61,6 +64,9 @@ export function LibraryView({
   onToggleSelectMode,
   onToggleStitchItem,
   onOpenStitchModal,
+  autoDiscardAudio,
+  isRefreshingStates,
+  onRefreshStates,
   isLoadingList,
   recorderProps,
 }: LibraryViewProps) {
@@ -79,20 +85,16 @@ export function LibraryView({
   };
 
   const hasSearch = searchQuery.trim().length > 0;
+  const refreshTooltipText = autoDiscardAudio
+    ? "Refresh recording states. Auto-discard is ON: permanently deletes retained audio from earlier recordings while keeping transcripts and spectrograms. This action cannot be reversed."
+    : "Refresh recording states. Auto-discard is OFF (new recordings keep audio). Previously deleted audio cannot be restored.";
 
   return (
     <aside className="library-pane" aria-label="Recordings library">
       <header className="library-header">
         <h1 className="library-brand">OpenPlaud</h1>
 
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 4,
-            flexShrink: 0,
-          }}
-        >
+        <div className="library-header-actions">
           <input
             ref={fileInputRef}
             type="file"
@@ -105,7 +107,7 @@ export function LibraryView({
 
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
+            className="btn btn-ghost btn-sm library-header-text-btn"
             onClick={handleImportClick}
             disabled={isImporting}
             title="Import audio file"
@@ -115,7 +117,11 @@ export function LibraryView({
 
           <button
             type="button"
-            className={selectMode ? "btn btn-primary btn-sm" : "btn btn-ghost btn-sm"}
+            className={
+              selectMode
+                ? "btn btn-primary btn-sm library-header-text-btn"
+                : "btn btn-ghost btn-sm library-header-text-btn"
+            }
             onClick={onToggleSelectMode}
             aria-pressed={selectMode}
             title={selectMode ? "Exit stitch selection" : "Select recordings to stitch"}
@@ -123,9 +129,44 @@ export function LibraryView({
             Stitch
           </button>
 
+          <span className="refresh-tooltip-wrap">
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon btn-sm library-header-icon-btn"
+              onClick={onRefreshStates}
+              disabled={isRefreshingStates}
+              aria-label="Refresh recording states"
+              aria-describedby="refresh-states-tooltip"
+              title={refreshTooltipText}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className={isRefreshingStates ? "icon-spin" : undefined}
+                aria-hidden="true"
+              >
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <polyline points="21 3 21 9 15 9" />
+              </svg>
+            </button>
+            <span
+              id="refresh-states-tooltip"
+              role="tooltip"
+              className="refresh-tooltip"
+            >
+              {refreshTooltipText}
+            </span>
+          </span>
+
           <button
             type="button"
-            className="btn btn-ghost btn-icon btn-sm"
+            className="btn btn-ghost btn-icon btn-sm library-header-icon-btn"
             onClick={onToggleTheme}
             aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
             title={theme === "dark" ? "Light" : "Dark"}
@@ -164,7 +205,7 @@ export function LibraryView({
 
           <button
             type="button"
-            className="btn btn-ghost btn-icon btn-sm"
+            className="btn btn-ghost btn-icon btn-sm library-header-icon-btn"
             onClick={onOpenSettings}
             aria-label="Open settings"
             title="Settings"
@@ -275,8 +316,7 @@ export function LibraryView({
           recordings.map((rec) => {
             const stitchIndex = selectedForStitch.indexOf(rec.id);
             const isSelectedForStitch = stitchIndex !== -1;
-            const canSelectForStitch =
-              rec.status === "ready" && Boolean(rec.active_audio_asset_id);
+            const canSelectForStitch = rec.status === "ready";
             const isActive = !selectMode && selectedId === rec.id;
             const isRowDisabled = selectMode && !canSelectForStitch;
             const revisionTag =
@@ -365,6 +405,7 @@ export function LibraryView({
                       <span className="pill">
                         {engineLabel(rec.transcription_engine)}
                       </span>
+                      {rec.has_audio && <span className="pill">Audio</span>}
                       {rec.is_stitched && <span className="pill">Stitched</span>}
                       {revisionTag && (
                         <span className="pill pill-accent">{revisionTag}</span>

@@ -331,6 +331,11 @@ function SettingsModalContent({
     void applyUpdate({ live_transcription_enabled: enabled });
   };
 
+  const handleAutoDiscardToggle = (enabled: boolean) => {
+    if (!settings || settings.auto_discard_audio === enabled) return;
+    void applyUpdate({ auto_discard_audio: enabled });
+  };
+
   const handleDeviceChange = (rawValue: string) => {
     const nextDevice = rawValue === "" ? null : Number(rawValue);
     if (rawValue !== "" && !Number.isInteger(nextDevice)) return;
@@ -366,6 +371,7 @@ function SettingsModalContent({
     isRefreshingOllamaModels ||
     (currentRefinementProvider === "local_llm" && ollamaModels === null);
   const liveCaptionsEnabled = settings?.live_transcription_enabled ?? false;
+  const autoDiscardAudio = settings?.auto_discard_audio ?? true;
   const currentDeviceValue =
     settings?.default_input_device === null ||
     settings?.default_input_device === undefined
@@ -833,6 +839,34 @@ function SettingsModalContent({
                 {isSavingSmtp ? "Saving..." : "Save Email Settings"}
               </button>
             </div>
+          </div>
+
+          <div className="field-row">
+            <span className="field-label">Audio Storage</span>
+            <label
+              htmlFor="settings-auto-discard-audio"
+              style={{
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 8,
+                cursor: !settings || isSaving ? "not-allowed" : "pointer",
+                fontSize: 13,
+                color: "var(--ink)",
+              }}
+            >
+              <input
+                id="settings-auto-discard-audio"
+                type="checkbox"
+                checked={autoDiscardAudio}
+                disabled={!settings || isSaving}
+                style={{ marginTop: 3, accentColor: "var(--accent)" }}
+                onChange={(e) => handleAutoDiscardToggle(e.target.checked)}
+              />
+              <span>Auto-discard audio after transcription</span>
+            </label>
+            <span className="field-help">
+              Default ON. Deletes raw audio once transcription and spectrogram generation complete, retaining only the transcript and spectrogram. Clicking Refresh on the main page permanently applies this to earlier recordings; deleted audio cannot be restored.
+            </span>
           </div>
 
           <div className="field-row">

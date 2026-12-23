@@ -28,6 +28,7 @@ export interface TranscriptViewProps {
   isEditing: boolean;
   splitMode: boolean;
   splitMs: number;
+  hasAudio?: boolean;
   liveSegments: LiveSegment[];
   livePartial?: LivePartialState | null;
   liveCaptionsEnabled?: boolean;
@@ -69,6 +70,7 @@ export function TranscriptView({
   isEditing,
   splitMode,
   splitMs,
+  hasAudio = true,
   liveSegments,
   livePartial = null,
   liveCaptionsEnabled = false,
@@ -472,13 +474,19 @@ export function TranscriptView({
                   className={`transcript-segment${isFlagged ? " flagged" : ""}`}
                 >
                   <div className="transcript-segment-header">
-                    <button
-                      type="button"
-                      className="segment-timestamp"
-                      onClick={() => onSeekAndPlay(seg.start_ms)}
-                    >
-                      {formatDuration(seg.start_ms)}
-                    </button>
+                    {hasAudio ? (
+                      <button
+                        type="button"
+                        className="segment-timestamp"
+                        onClick={() => onSeekAndPlay(seg.start_ms)}
+                      >
+                        {formatDuration(seg.start_ms)}
+                      </button>
+                    ) : (
+                      <span className="segment-timestamp no-audio">
+                        {formatDuration(seg.start_ms)}
+                      </span>
+                    )}
                     {isFlagged && <span className="pill pill-warn">Flagged</span>}
                   </div>
                   <p style={{ margin: 0 }}>
@@ -527,18 +535,22 @@ export function TranscriptView({
                       }
                     : undefined
                 }
-                onClick={() => onSeekAndPlay(seg.start_ms)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onSeekAndPlay(seg.start_ms);
-                  }
-                }}
+                onClick={hasAudio ? () => onSeekAndPlay(seg.start_ms) : undefined}
+                role={hasAudio ? "button" : undefined}
+                tabIndex={hasAudio ? 0 : undefined}
+                onKeyDown={
+                  hasAudio
+                    ? (e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onSeekAndPlay(seg.start_ms);
+                        }
+                      }
+                    : undefined
+                }
               >
                 <div className="transcript-segment-header">
-                  <span className="segment-timestamp">
+                  <span className={`segment-timestamp${hasAudio ? "" : " no-audio"}`}>
                     {formatDuration(seg.start_ms)}
                   </span>
                   {isFlagged && <span className="pill pill-warn">Flagged</span>}
@@ -555,13 +567,19 @@ export function TranscriptView({
             return (
               <div key={`para-${firstSeg.id}-${pIdx}`} className="transcript-segment">
                 <div className="transcript-segment-header">
-                  <button
-                    type="button"
-                    className="segment-timestamp"
-                    onClick={() => onSeekAndPlay(firstSeg.start_ms)}
-                  >
-                    {formatDuration(firstSeg.start_ms)}
-                  </button>
+                  {hasAudio ? (
+                    <button
+                      type="button"
+                      className="segment-timestamp"
+                      onClick={() => onSeekAndPlay(firstSeg.start_ms)}
+                    >
+                      {formatDuration(firstSeg.start_ms)}
+                    </button>
+                  ) : (
+                    <span className="segment-timestamp no-audio">
+                      {formatDuration(firstSeg.start_ms)}
+                    </span>
+                  )}
                 </div>
 
                 <p style={{ margin: 0 }}>
@@ -571,7 +589,9 @@ export function TranscriptView({
                         seg.words.map((w, wIdx) => {
                           const globalIdx = wordIndexById.get(w.id) ?? -1;
                           const isWordActive =
-                            currentTimeMs >= w.start_ms && currentTimeMs < w.end_ms;
+                            hasAudio &&
+                            currentTimeMs >= w.start_ms &&
+                            currentTimeMs < w.end_ms;
                           const hasNextWordInSameGroup =
                             wIdx < seg.words.length - 1 || sIdx < group.length - 1;
                           const hasNextWordGlobal =
@@ -580,8 +600,10 @@ export function TranscriptView({
                           return (
                             <Fragment key={w.id}>
                               <span
-                                className={`transcript-word${isWordActive ? " active" : ""}`}
-                                onClick={() => onSeekAndPlay(w.start_ms)}
+                                className={`transcript-word${hasAudio ? "" : " no-audio"}${isWordActive ? " active" : ""}`}
+                                onClick={
+                                  hasAudio ? () => onSeekAndPlay(w.start_ms) : undefined
+                                }
                               >
                                 {w.word}
                               </span>
@@ -596,8 +618,10 @@ export function TranscriptView({
                       ) : (
                         <>
                           <span
-                            className="transcript-word"
-                            onClick={() => onSeekAndPlay(seg.start_ms)}
+                            className={`transcript-word${hasAudio ? "" : " no-audio"}`}
+                            onClick={
+                              hasAudio ? () => onSeekAndPlay(seg.start_ms) : undefined
+                            }
                           >
                             {seg.raw_text}
                           </span>

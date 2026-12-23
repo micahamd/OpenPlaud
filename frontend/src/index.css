@@ -115,21 +115,79 @@ textarea:focus-visible,
 }
 
 .library-header {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 14px 16px 10px;
+  gap: 6px;
+  padding: 12px 12px 10px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+  min-width: 0;
 }
 
 .library-brand {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 650;
   letter-spacing: -0.015em;
   color: var(--ink);
   margin: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.library-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.library-header-text-btn {
+  padding: 4px 6px;
+  font-size: 11.5px;
+}
+
+.library-header-icon-btn {
+  padding: 4px;
+  min-width: 26px;
+  min-height: 26px;
+}
+
+.refresh-tooltip-wrap {
+  display: inline-flex;
+  align-items: center;
+  position: static;
+}
+
+.refresh-tooltip {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 12px;
+  right: 12px;
+  z-index: 45;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 11.5px;
+  font-weight: 450;
+  line-height: 1.4;
+  white-space: normal;
+  box-shadow: var(--shadow-md);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(-2px);
+  transition: opacity 140ms ease, transform 140ms ease, visibility 140ms ease;
+}
+
+.refresh-tooltip-wrap:hover .refresh-tooltip,
+.refresh-tooltip-wrap:focus-within .refresh-tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
 }
 
 .library-toolbar {
@@ -496,6 +554,20 @@ textarea:focus-visible,
   cursor: pointer;
 }
 
+.audio-discarded-bar {
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  background: var(--surface-subtle);
+}
+
+.audio-discarded-text {
+  font-size: 12.5px;
+  color: var(--muted);
+  min-width: 0;
+}
+
 /* Spectrogram Editor */
 .spectrogram-panel {
   border-bottom: 1px solid var(--border);
@@ -645,6 +717,15 @@ textarea:focus-visible,
   text-decoration: underline;
 }
 
+.segment-timestamp.no-audio {
+  cursor: default;
+}
+
+.segment-timestamp.no-audio:hover {
+  color: var(--muted);
+  text-decoration: none;
+}
+
 .transcript-word {
   cursor: pointer;
   border-radius: 3px;
@@ -654,6 +735,14 @@ textarea:focus-visible,
 
 .transcript-word:hover {
   background: var(--accent-soft);
+}
+
+.transcript-word.no-audio {
+  cursor: default;
+}
+
+.transcript-word.no-audio:hover {
+  background: transparent;
 }
 
 .transcript-word.active {
@@ -1318,6 +1407,35 @@ textarea:focus-visible,
 
 /* Narrow Mobile Refinements (<= 640px) */
 @media (max-width: 640px) {
+  .library-header {
+    padding: 10px 10px 8px;
+    gap: 4px;
+  }
+
+  .library-brand {
+    font-size: 14px;
+  }
+
+  .library-header-actions {
+    gap: 2px;
+  }
+
+  .library-header-text-btn {
+    padding: 4px 6px;
+    font-size: 11.5px;
+  }
+
+  .library-header-icon-btn {
+    padding: 4px;
+    min-width: 26px;
+    min-height: 26px;
+  }
+
+  .refresh-tooltip {
+    left: 10px;
+    right: 10px;
+  }
+
   .workspace-header {
     flex-wrap: wrap !important;
     gap: 8px;

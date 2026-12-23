@@ -96,6 +96,7 @@ function App() {
   // Library & search
   const [recordings, setRecordings] = useState<RecordingSummary[]>([]);
   const [isLoadingList, setIsLoadingList] = useState(true);
+  const [isRefreshingStates, setIsRefreshingStates] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
 
@@ -850,6 +851,7 @@ function App() {
 
   // Audio playback handlers
   const handleTogglePlay = useCallback(() => {
+    if (!selectedRecording?.has_audio) return;
     cancelPreview();
     const el = audioRef.current;
     if (!el) return;
@@ -860,12 +862,13 @@ function App() {
     } else {
       el.pause();
     }
-  }, [cancelPreview]);
+  }, [cancelPreview, selectedRecording?.has_audio]);
 
   const handleSeekMs = useCallback(
     (ms: number) => {
+      if (!selectedRecording?.has_audio) return;
       cancelPreview();
-      const duration = selectedRecording?.total_duration_ms ?? 0;
+      const duration = selectedRecording.total_duration_ms;
       const clamped = Math.max(0, duration > 0 ? Math.min(ms, duration) : ms);
       setCurrentTimeMs(clamped);
       const el = audioRef.current;
@@ -873,7 +876,7 @@ function App() {
         el.currentTime = clamped / 1000;
       }
     },
-    [cancelPreview, selectedRecording?.total_duration_ms],
+    [cancelPreview, selectedRecording],
   );
 
   const handleCycleRate = useCallback(() => {
@@ -885,10 +888,11 @@ function App() {
 
   const handleSeekAndPlay = useCallback(
     (ms: number) => {
+      if (!selectedRecording?.has_audio) return;
       cancelPreview();
       const el = audioRef.current;
       if (!el) return;
-      const duration = selectedRecording?.total_duration_ms ?? 0;
+      const duration = selectedRecording.total_duration_ms;
       const clamped = Math.max(0, duration > 0 ? Math.min(ms, duration) : ms);
       setCurrentTimeMs(clamped);
 
@@ -915,15 +919,16 @@ function App() {
         startAt();
       }
     },
-    [cancelPreview, playbackRate, selectedRecording?.total_duration_ms],
+    [cancelPreview, playbackRate, selectedRecording],
   );
 
   const handlePreviewRange = useCallback(
     (startMs: number, endMs: number) => {
+      if (!selectedRecording?.has_audio) return;
       cancelPreview();
       const el = audioRef.current;
       if (!el) return;
-      const duration = selectedRecording?.total_duration_ms ?? 0;
+      const duration = selectedRecording.total_duration_ms;
       const safeStart = Math.max(0, duration > 0 ? Math.min(startMs, duration) : startMs);
       const safeEnd = Math.max(
         safeStart,
@@ -979,13 +984,14 @@ function App() {
         runPreview();
       }
     },
-    [cancelPreview, playbackRate, selectedRecording?.total_duration_ms],
+    [cancelPreview, playbackRate, selectedRecording],
   );
 
   // Split mode handlers
   const handleToggleSplitMode = useCallback(() => {
     cancelPreview();
     if (!selectedRecording) return;
+    if (!selectedRecording.has_audio && !selectedRecording.has_spectrogram) return;
     setSplitMode((prev) => {
       if (prev) {
         return false;
@@ -1295,6 +1301,68 @@ function App() {
     });
   }, [handleRefreshGoogleStatus]);
 
+  const handleRefreshStates = useCallback(async () => {
+    if (isRefreshingStates) return;
+    setIsRefreshingStates(true);
+    try {
+      const res = await api.refreshRecordingStates();
+      if (!mountedRef.current) return;
+      setRecordings(res.recordings);
+      setSettings((prev) =>
+        prev ? { ...prev, auto_discard_audio: res.auto_discard_audio } : prev,
+      );
+
+      const currentSelectedId = selectedIdRef.current;
+      if (
+        currentSelectedId &&
+        res.recordings.some((rec) => rec.id === currentSelectedId)
+      ) {
+        const detail = await fetchRecordingDetail(currentSelectedId, {
+          preserveViewMode: true,
+        });
+        if (!mountedRef.current) return;
+        if (detail && !detail.has_audio) {
+          cancelPreview();
+          if (audioRef.current) {
+            audioRef.current.pause();
+          }
+          setIsPlaying(false);
+          setCurrentTimeMs(0);
+          if (!detail.has_spectrogram) {
+            setSplitMode(false);
+          }
+        }
+      }
+
+      if (res.discarded_count > 0) {
+        showToast(
+          `Refreshed: permanently discarded audio from ${res.discarded_count} recording(s). Transcripts and spectrograms kept.`,
+          "info",
+        );
+      } else if (res.auto_discard_audio) {
+        showToast(
+          "Refreshed: all recordings are text and spectrogram only.",
+          "info",
+        );
+      } else {
+        showToast(
+          "Refreshed recording states. Previously deleted audio cannot be restored.",
+          "info",
+        );
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      showToast(
+        errorMessage(err, "Failed to refresh recording states."),
+        "error",
+      );
+    } finally {
+      if (mountedRef.current) {
+        setIsRefreshingStates(false);
+      }
+    }
+  }, [cancelPreview, fetchRecordingDetail, isRefreshingStates, showToast]);
+
   const handleUpdateSettings = useCallback(async (patch: SettingsUpdate) => {
     const updated = await api.updateSettings(patch);
     if (!mountedRef.current) return;
@@ -1353,10 +1421,10 @@ function App() {
   }, [settings]);
 
   const hasActiveRevision = Boolean(selectedRecording?.active_revision);
-  const canOperateOnAudio =
+  const canOpenSpectrogram =
     selectedRecording !== null &&
     selectedRecording.status === "ready" &&
-    Boolean(selectedRecording.active_audio_asset_id);
+    (selectedRecording.has_audio || selectedRecording.has_spectrogram);
 
   return (
     <div className="app-shell" data-mobile-view={mobileView}>
@@ -1381,6 +1449,11 @@ function App() {
         onToggleSelectMode={handleToggleSelectMode}
         onToggleStitchItem={handleToggleStitchItem}
         onOpenStitchModal={handleOpenStitchModal}
+        autoDiscardAudio={settings?.auto_discard_audio ?? true}
+        isRefreshingStates={isRefreshingStates}
+        onRefreshStates={() => {
+          void handleRefreshStates();
+        }}
         isLoadingList={isLoadingList}
         recorderProps={{
           isRecording: activeRecordingId !== null,
@@ -1572,8 +1645,13 @@ function App() {
                         role="menuitem"
                         className="btn btn-ghost btn-sm"
                         style={{ justifyContent: "flex-start", width: "100%" }}
+                        title={
+                          !selectedRecording.has_audio
+                            ? "Audio discarded; cannot re-transcribe"
+                            : undefined
+                        }
                         disabled={
-                          !selectedRecording.active_audio_asset_id ||
+                          !selectedRecording.has_audio ||
                           selectedRecording.status === "recording" ||
                           selectedRecording.status === "transcribing"
                         }
@@ -1589,8 +1667,13 @@ function App() {
                         role="menuitem"
                         className="btn btn-ghost btn-sm"
                         style={{ justifyContent: "flex-start", width: "100%" }}
+                        title={
+                          !selectedRecording.has_audio
+                            ? "Audio discarded; cannot re-transcribe"
+                            : undefined
+                        }
                         disabled={
-                          !selectedRecording.active_audio_asset_id ||
+                          !selectedRecording.has_audio ||
                           selectedRecording.status === "recording" ||
                           selectedRecording.status === "transcribing"
                         }
@@ -1645,17 +1728,19 @@ function App() {
               </div>
             </header>
 
-            {selectedRecording.active_audio_asset_id &&
-              selectedRecording.status !== "recording" && (
+            {selectedRecording.status !== "recording" &&
+              (selectedRecording.status === "ready" || selectedRecording.has_audio) && (
                 <AudioPlayerBar
                   audioRef={audioRef}
                   recordingId={selectedRecording.id}
+                  hasAudio={selectedRecording.has_audio}
+                  hasSpectrogram={selectedRecording.has_spectrogram}
                   durationMs={selectedRecording.total_duration_ms}
                   currentTimeMs={currentTimeMs}
                   isPlaying={isPlaying}
                   playbackRate={playbackRate}
                   splitMode={splitMode}
-                  disabled={!canOperateOnAudio}
+                  disabled={selectedRecording.status !== "ready"}
                   onTogglePlay={handleTogglePlay}
                   onSeekMs={handleSeekMs}
                   onCycleRate={handleCycleRate}
@@ -1665,9 +1750,10 @@ function App() {
                 />
               )}
 
-            {splitMode && canOperateOnAudio && (
+            {splitMode && canOpenSpectrogram && (
               <SpectrogramEditor
                 recordingId={selectedRecording.id}
+                hasAudio={selectedRecording.has_audio}
                 durationMs={selectedRecording.total_duration_ms}
                 currentTimeMs={currentTimeMs}
                 words={allWords}
@@ -1691,6 +1777,7 @@ function App() {
                 isEditing={isEditing}
                 splitMode={splitMode}
                 splitMs={splitMs}
+                hasAudio={selectedRecording.has_audio}
                 liveSegments={liveSegments}
                 livePartial={livePartial}
                 liveCaptionsEnabled={settings?.live_transcription_enabled ?? false}

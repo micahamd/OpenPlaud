@@ -84,7 +84,7 @@ def test_health_devices_and_settings(tmp_path: Path) -> None:
 
 
 def test_full_earlybird_lifecycle_edit_refine_split_stitch(tmp_path: Path) -> None:
-    app = create_app(Settings(data_dir=tmp_path))
+    app = create_app(Settings(data_dir=tmp_path, auto_discard_audio=False))
     with TestClient(app) as client:
         # 1. Import meandering sample synchronously with Earlybird.
         with MEANDERING_WAV.open("rb") as fh:
