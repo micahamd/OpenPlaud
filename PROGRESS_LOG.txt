@@ -230,3 +230,18 @@ CHRONOLOGICAL LOG
     - Swift XCTest (run 51493337867): 14/14 passed in 30.122s (0 failures), including testBluetoothMicAudioSessionConfigAndSettingsPersistence, testDatabaseMigrationSupportsAppleDictationEngine, and testPersonalDictionaryParsingPersistenceAndPromptInjection.
     - Updated unsigned IPA: dist-ios\OpenPlaud-unsigned.ipa (2581990 bytes, 40 zip entries; Info.plist, App, public/index.html, capacitor.config.json, AppIcon60x60@2x.png, Assets.car, Metadata.appintents/extract.actionsdata verified).
     - origin/Windows_dev untouched at 1440a3145bfa6c54c18eb4810ae2460f337fb2fd.
+
+2026-12-25T10:22:00+12:00 - QoL improvements (icon sizing, Select All stitch, bracketed stitch titles, auto-select title rename) completed (VERIFIED).
+  Git Checkpoint (ios_dev): 7401414 Add QoL icon sizing select all stitch titles and title selection.
+  Changes:
+    1. Icon and button sizing (frontend/src/index.css, LibraryView.tsx, App.tsx, SettingsModal.tsx, ExportModal.tsx, StitchModal.tsx, AudioPlayerBar.tsx): widened desktop sidebar to 340px, enlarged library header buttons/icons, modal close buttons, row delete buttons, search clear button, toast dismiss button, stitch item reorder/remove buttons, workspace Copy/Export/Edit/More/Back buttons, Polish info button, dictionary chip remove buttons, and audio player play/pause icons with touch-friendly coarse-pointer overrides while leaving the centered 68px record button, 46px pause button, and recorder dock layout unchanged.
+    2. Select All during stitch (LibraryView.tsx, App.tsx): added Select All / Deselect All toggle button and selected count inside stitch selection mode, adding unselected ready recordings in chronological oldest-to-newest order while preserving any already-selected order.
+    3. Bracketed recording titles during stitch (backend/app/services.py, stub_provider.py, prompts.py, OpenPlaudCoreService.swift, PolishService.swift): prepends [Title] marker to the first non-empty raw segment (plus matching word token at order_index 0 with start_ms equal to end_ms equal to segment start) and first non-empty active revision segment per source clip without double-prefixing; updated Python and Swift stub refiners and Google/Ollama/Apple FoundationModels instructions to preserve leading bracketed title markers.
+    4. Streamlined title renaming (App.tsx): added auto-select-all on title input focus using setSelectionRange with a 50ms iOS WKWebView guard, mouseup guard, enterKeyHint done, and immediate cancellation on pointerdown while already focused, keydown, change, or blur.
+  Verification:
+    Frontend (Windows): npx tsc -p tsconfig.app.json --noEmit exit 0; npx oxlint src/ 0 warnings and 0 errors (18 files, 116 rules); npm run build exit 0; npx cap sync ios exit 0.
+    Backend (Windows): uv run pytest -v passed 42/42 in 234.70s (0 failures, 2 upstream silero_vad DeprecationWarnings; 41 prior + test_stitch_retains_recording_titles_in_raw_words_revisions_and_polish).
+    Cloud CI (run 51676962702 on 7401414, macos-26, Xcode 26.6, iOS 26.5 SDK): PASSED first try in 4m20s.
+    Swift XCTest (run 51676962702): 15/15 passed in 31.571s (0 failures), including testStitchRetainsRecordingTitlesInRawWordsRevisionsAndPolish (2.980s).
+    Unsigned IPA Artifact: OpenPlaud-unsigned-ipa (2.5 MB) uploaded to GitHub Actions run 51676962702; NOT downloaded to local dist-ios/ per user request.
+    GitHub Release v1.0.0 and origin/Windows_dev (1440a3145bfa6c54c18eb4810ae2460f337fb2fd) remain untouched.
