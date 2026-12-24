@@ -561,4 +561,406 @@ final class OpenPlaudNativeTests: XCTestCase {
         XCTAssertThrowsError(try SmtpClient.validateNoCRLF("bad\nheader", fieldName: "toEmail"))
         XCTAssertNoThrow(try SmtpClient.validateNoCRLF("clean@example.com", fieldName: "toEmail"))
     }
+
+    // MARK: - 6. Pause/Resume State, File Protection & Phase 5.5 Settings
+
+    func testPauseResumeAndFileProtectionHelpers() async throws {
+        let protectedDir = tempDir.appendingPathComponent("protected_dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: protectedDir, withIntermediateDirectories: true)
+        let protectedWav = protectedDir.appendingPathComponent("sample.wav")
+        _ = try makeSineBurstWav(url: protectedWav)
+
+        XCTAssertNoThrow(AudioRecorderService.applyBackgroundReadableFileProtection(to: protectedDir))
+        XCTAssertNoThrow(AudioRecorderService.applyBackgroundReadableFileProtection(to: protectedWav))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: protectedDir.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: protectedWav.path))
+
+        let recorder = AudioRecorderService(outputURL: protectedWav)
+        XCTAssertFalse(recorder.isRecording)
+        XCTAssertFalse(recorder.isPaused)
+        XCTAssertEqual(recorder.currentElapsedMs, 0)
+        XCTAssertEqual(recorder.currentChunkIndex, 1)
+
+        let state = recorder.currentState()
+        XCTAssertEqual(state.elapsedMs, 0)
+        XCTAssertFalse(state.isPaused)
+        XCTAssertEqual(state.chunkIndex, 1)
+        XCTAssertEqual(state.writeErrorCount, 0)
+
+        let core = try OpenPlaudCoreService(
+            baseURL: tempDir.appendingPathComponent("settings_p55"),
+            userDefaults: userDefaults,
+            keychain: keychain
+        )
+        defer {
+            core.rollingBufferService.stop()
+        }
+
+        XCTAssertEqual(core.autoChunkSeconds, 480)
+        XCTAssertFalse(core.rollingBufferEnabled)
+        XCTAssertTrue(core.hybridUncertaintyRouting)
+
+        let initialSettings = await core.getSettings()
+        XCTAssertEqual(initialSettings["auto_chunk_seconds"] as? Int, 480)
+        XCTAssertEqual(initialSettings["rolling_buffer_enabled"] as? Bool, false)
+        XCTAssertEqual(initialSettings["hybrid_uncertainty_routing"] as? Bool, true)
+
+        let updated = try await core.updateSettings([
+            "auto_chunk_seconds": 300,
+            "rolling_buffer_enabled": true,
+            "hybrid_uncertainty_routing": false
+        ])
+        XCTAssertEqual(updated["auto_chunk_seconds"] as? Int, 300)
+        XCTAssertEqual(updated["rolling_buffer_enabled"] as? Bool, true)
+        XCTAssertEqual(updated["hybrid_uncertainty_routing"] as? Bool, false)
+        XCTAssertEqual(core.autoChunkSeconds, 300)
+        XCTAssertTrue(core.rollingBufferEnabled)
+        XCTAssertFalse(core.hybridUncertaintyRouting)
+
+        // Verify persistence across a new OpenPlaudCoreService instance sharing UserDefaults.
+        let reloadedCore = try OpenPlaudCoreService(
+            baseURL: tempDir.appendingPathComponent("settings_p55"),
+            userDefaults: userDefaults,
+            keychain: keychain
+        )
+        XCTAssertEqual(reloadedCore.autoChunkSeconds, 300)
+        XCTAssertTrue(reloadedCore.rollingBufferEnabled)
+        XCTAssertFalse(reloadedCore.hybridUncertaintyRouting)
+
+        // Negative auto_chunk_seconds must be rejected and leave persisted value unchanged.
+        do {
+            _ = try await core.updateSettings(["auto_chunk_seconds": -1])
+            XCTFail("Expected negative auto_chunk_seconds to throw OpenPlaudError.invalidArgument.")
+        } catch OpenPlaudError.invalidArgument {
+            // Expected.
+        }
+        XCTAssertEqual(core.autoChunkSeconds, 300)
+
+        let reset = try await core.updateSettings(["rolling_buffer_enabled": false])
+        XCTAssertEqual(reset["rolling_buffer_enabled"] as? Bool, false)
+        XCTAssertFalse(core.rollingBufferService.isArmed)
+    }
+
+    // MARK: - 7. PCM Ring Buffer Wrap-Around & Commit
+
+    func testPCMRingBufferWrapAroundAndCommit() throws {
+        let sampleRate = 16000
+        let capacitySamples = 30 * sampleRate
+        let ring = PCMRingBuffer(capacitySamples: capacitySamples, sampleRate: sampleRate)
+
+        var expected = [Int16]()
+        expected.reserveCapacity(capacitySamples)
+
+        for sec in 0..<45 {
+            var chunk = [Int16](repeating: 0, count: sampleRate)
+            for i in 0..<sampleRate {
+                chunk[i] = Int16(sec * 100 + (i % 50))
+            }
+            ring.append(chunk)
+            if sec >= 15 {
+                expected.append(contentsOf: chunk)
+            }
+        }
+
+        XCTAssertEqual(ring.bufferedSampleCount, capacitySamples)
+        XCTAssertEqual(ring.bufferedDurationMs, 30000)
+
+        let snapshot = ring.snapshotSamples()
+        XCTAssertEqual(snapshot.count, capacitySamples)
+        XCTAssertEqual(snapshot, expected)
+
+        let commitURL = tempDir.appendingPathComponent("ring_commit.wav")
+        let wavInfo = try ring.commitToWav(destURL: commitURL, clearAfterCommit: true)
+        XCTAssertEqual(wavInfo.durationMs, 30000)
+        XCTAssertEqual(wavInfo.sampleRate, sampleRate)
+        XCTAssertEqual(wavInfo.frames, capacitySamples)
+
+        let readBack = try SpectrogramDSP.readInt16Samples(url: commitURL)
+        XCTAssertEqual(readBack.sampleRate, sampleRate)
+        XCTAssertEqual(readBack.samples, expected)
+        XCTAssertEqual(ring.bufferedSampleCount, 0)
+        XCTAssertEqual(ring.bufferedDurationMs, 0)
+    }
+
+    // MARK: - 8. Auto-Chunk Rollover Creates Sequential Parts
+
+    func testAutoChunkRolloverCreatesSequentialParts() throws {
+        let core = try OpenPlaudCoreService(
+            baseURL: tempDir.appendingPathComponent("chunk_rollover_test"),
+            userDefaults: userDefaults,
+            keychain: keychain
+        )
+        XCTAssertTrue(core.autoDiscardAudio)
+
+        core.transcribeOverride = { _, durationMs, _ in
+            [
+                SegmentResultItem(
+                    startMs: 0,
+                    endMs: max(100, durationMs),
+                    text: "Sequential rollover chunk transcript.",
+                    pauseBeforeMs: 0,
+                    words: [
+                        WordResultItem(
+                            word: "Sequential",
+                            startMs: 0,
+                            endMs: 300,
+                            confidence: 0.99,
+                            timingSource: "earlybird_stream"
+                        ),
+                        WordResultItem(
+                            word: "rollover",
+                            startMs: 300,
+                            endMs: 650,
+                            confidence: 0.98,
+                            timingSource: "earlybird_stream"
+                        )
+                    ]
+                )
+            ]
+        }
+
+        let initial = try core.db.createRecording(
+            title: "Long Session",
+            transcriptionEngine: "apple_speech",
+            status: "recording"
+        )
+        let chunkWavURL = core.audioDir.appendingPathComponent("\(newOpenPlaudID()).wav")
+        let wavInfo = try makeSineBurstWav(url: chunkWavURL)
+
+        let result = try core.simulateChunkRolloverForTest(
+            recordingId: initial.id,
+            completedWav: wavInfo,
+            chunkIndex: 1,
+            runSync: true
+        )
+
+        XCTAssertEqual(result.completed.id, initial.id)
+        XCTAssertEqual(result.completed.title, "Long Session (Part 1)")
+        XCTAssertEqual(result.completed.status, "ready")
+        XCTAssertTrue(result.completed.hasSpectrogram)
+        XCTAssertFalse(result.completed.hasAudio)
+        XCTAssertFalse(result.completed.rawText.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: chunkWavURL.path))
+
+        XCTAssertEqual(result.next.title, "Long Session (Part 2)")
+        XCTAssertEqual(result.next.status, "recording")
+        XCTAssertNotEqual(result.next.id, result.completed.id)
+    }
+
+    // MARK: - 9. Earlybird Safetensors Unpacker, Tokenizer & Math Primitives
+
+    func testEarlybirdSafetensorsUnpackerTokenizerAndMath() throws {
+        // Build synthetic earlybird.safetensors with F16, 4-bit, and 8-bit tensors.
+        func appendLE<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        func appendFloat32LE(_ value: Float, to data: inout Data) {
+            appendLE(value.bitPattern, to: &data)
+        }
+
+        var rawPayload = Data()
+
+        let fp16Start = rawPayload.count
+        appendLE(UInt16(0x3C00), to: &rawPayload) // 1.0
+        appendLE(UInt16(0xC100), to: &rawPayload) // -2.5
+        let fp16End = rawPayload.count
+
+        // 4-bit codes [0, 1, 2, 15] -> low nibble first: byte0=0x10, byte1=0xF2
+        let q4qStart = rawPayload.count
+        rawPayload.append(contentsOf: [0x10, 0xF2])
+        let q4qEnd = rawPayload.count
+
+        let q4sStart = rawPayload.count
+        appendFloat32LE(0.5, to: &rawPayload)
+        let q4sEnd = rawPayload.count
+
+        let q4zStart = rawPayload.count
+        appendFloat32LE(-1.0, to: &rawPayload)
+        let q4zEnd = rawPayload.count
+
+        // 8-bit codes [0, 10, 20, 255]
+        let q8qStart = rawPayload.count
+        rawPayload.append(contentsOf: [0, 10, 20, 255])
+        let q8qEnd = rawPayload.count
+
+        let q8sStart = rawPayload.count
+        appendFloat32LE(0.25, to: &rawPayload)
+        let q8sEnd = rawPayload.count
+
+        let q8zStart = rawPayload.count
+        appendFloat32LE(1.0, to: &rawPayload)
+        let q8zEnd = rawPayload.count
+
+        let earlybirdMeta: [String: Any] = [
+            "fp16_vec": ["bits": 16, "shape": [2]],
+            "q4_mat": ["bits": 4, "shape": [1, 4], "n": 4, "group": 128, "codes": 4],
+            "q8_mat": ["bits": 8, "shape": [1, 4], "n": 4, "group": 128, "codes": 4]
+        ]
+        let earlybirdMetaJson = String(
+            decoding: try JSONSerialization.data(withJSONObject: earlybirdMeta, options: [.sortedKeys]),
+            as: UTF8.self
+        )
+        let headerObj: [String: Any] = [
+            "__metadata__": ["earlybird": earlybirdMetaJson],
+            "fp16_vec": ["dtype": "F16", "shape": [2], "data_offsets": [fp16Start, fp16End]],
+            "q4_mat.q": ["dtype": "U8", "shape": [2], "data_offsets": [q4qStart, q4qEnd]],
+            "q4_mat.s": ["dtype": "F32", "shape": [1, 1], "data_offsets": [q4sStart, q4sEnd]],
+            "q4_mat.z": ["dtype": "F32", "shape": [1, 1], "data_offsets": [q4zStart, q4zEnd]],
+            "q8_mat.q": ["dtype": "U8", "shape": [1, 4], "data_offsets": [q8qStart, q8qEnd]],
+            "q8_mat.s": ["dtype": "F32", "shape": [1, 1], "data_offsets": [q8sStart, q8sEnd]],
+            "q8_mat.z": ["dtype": "F32", "shape": [1, 1], "data_offsets": [q8zStart, q8zEnd]]
+        ]
+        let headerData = try JSONSerialization.data(withJSONObject: headerObj, options: [.sortedKeys])
+
+        var safetensorsData = Data()
+        appendLE(UInt64(headerData.count), to: &safetensorsData)
+        safetensorsData.append(headerData)
+        safetensorsData.append(rawPayload)
+
+        let stURL = tempDir.appendingPathComponent("earlybird.safetensors")
+        try safetensorsData.write(to: stURL)
+
+        let unpacked = try EarlybirdMath.unpackEarlybirdSafetensors(at: stURL)
+        let fp16Tensor = try XCTUnwrap(unpacked["fp16_vec"])
+        XCTAssertEqual(fp16Tensor.shape, [2])
+        XCTAssertEqual(fp16Tensor.data.count, 2)
+        XCTAssertEqual(fp16Tensor.data[0], 1.0, accuracy: 1e-4)
+        XCTAssertEqual(fp16Tensor.data[1], -2.5, accuracy: 1e-4)
+
+        let q4Tensor = try XCTUnwrap(unpacked["q4_mat"])
+        XCTAssertEqual(q4Tensor.shape, [1, 4])
+        let q4Expected: [Float] = [-1.0, -0.5, 0.0, 6.5]
+        XCTAssertEqual(q4Tensor.data.count, q4Expected.count)
+        for (actual, exp) in zip(q4Tensor.data, q4Expected) {
+            XCTAssertEqual(actual, exp, accuracy: 1e-4)
+        }
+
+        let q8Tensor = try XCTUnwrap(unpacked["q8_mat"])
+        XCTAssertEqual(q8Tensor.shape, [1, 4])
+        let q8Expected: [Float] = [1.0, 3.5, 6.0, 64.75]
+        XCTAssertEqual(q8Tensor.data.count, q8Expected.count)
+        for (actual, exp) in zip(q8Tensor.data, q8Expected) {
+            XCTAssertEqual(actual, exp, accuracy: 1e-4)
+        }
+
+        // Minimal synthetic tokenizer.json verification.
+        let tokObj: [String: Any] = [
+            "added_tokens": [
+                ["id": 0, "content": "<unk>", "special": true],
+                ["id": 1, "content": "<s>", "special": true],
+                ["id": 2, "content": "</s>", "special": true]
+            ],
+            "model": [
+                "vocab": [
+                    ["<unk>", 0.0],
+                    ["<s>", 0.0],
+                    ["</s>", 0.0],
+                    ["\u{2581}hello", 0.0],
+                    ["\u{2581}don", 0.0],
+                    ["<0xE2>", 0.0],
+                    ["<0x80>", 0.0],
+                    ["<0x99>", 0.0],
+                    ["t", 0.0],
+                    ["\u{2581}world", 0.0]
+                ]
+            ]
+        ]
+        let tokURL = tempDir.appendingPathComponent("tokenizer.json")
+        try JSONSerialization.data(withJSONObject: tokObj).write(to: tokURL)
+
+        let tokenizer = try EarlybirdTokenizer(tokenizerURL: tokURL)
+        XCTAssertTrue(tokenizer.isWordStart(3))
+        XCTAssertFalse(tokenizer.isWordStart(8))
+        XCTAssertEqual(tokenizer.decodeTokens([1, 3, 4, 5, 6, 7, 8, 9, 2]), "hello don\u{2019}t world")
+
+        let grouped = tokenizer.groupTokensIntoWords(
+            ids: [3, 4, 5, 6, 7, 8, 9],
+            probs: [0.9, 0.8, 0.9, 0.9, 0.9, 0.5, 0.7],
+            segStartMs: 0,
+            segEndMs: 3000
+        )
+        XCTAssertEqual(grouped.count, 3)
+        XCTAssertEqual(grouped[0].word, "hello")
+        XCTAssertEqual(grouped[0].confidence, 0.9, accuracy: 1e-5)
+        XCTAssertEqual(grouped[1].word, "don\u{2019}t")
+        XCTAssertEqual(grouped[1].confidence, 0.8 * 0.9 * 0.9 * 0.9 * 0.5, accuracy: 1e-5)
+        XCTAssertEqual(grouped[2].word, "world")
+        XCTAssertEqual(grouped[2].confidence, 0.7, accuracy: 1e-5)
+
+        // Analytical math primitives.
+        let cmvnOut = EarlybirdMath.cmvn([1.0, 2.0, 3.0, 4.0])
+        let cmvnMean = cmvnOut.reduce(0, +) / Float(cmvnOut.count)
+        let cmvnRms = sqrtf(cmvnOut.map { $0 * $0 }.reduce(0, +) / Float(cmvnOut.count))
+        XCTAssertEqual(cmvnMean, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(cmvnRms, 1.0, accuracy: 1e-4)
+
+        let asinhOut = EarlybirdMath.asinhCompress([0.0, 1.0], logK: logf(2.0))
+        XCTAssertEqual(asinhOut[0], 0.0, accuracy: 1e-5)
+        XCTAssertEqual(asinhOut[1], asinhf(2.0), accuracy: 1e-5)
+
+        let lnUnit = EarlybirdMath.layerNorm([1.0, 3.0], weight: [0.5, 0.5], unitOffset: true, eps: 0.0)
+        XCTAssertEqual(lnUnit[0], -1.5, accuracy: 1e-5)
+        XCTAssertEqual(lnUnit[1], 1.5, accuracy: 1e-5)
+        let lnStd = EarlybirdMath.layerNorm([1.0, 3.0], weight: [0.5, 0.5], unitOffset: false, eps: 0.0)
+        XCTAssertEqual(lnStd[0], -0.5, accuracy: 1e-5)
+        XCTAssertEqual(lnStd[1], 0.5, accuracy: 1e-5)
+
+        XCTAssertEqual(EarlybirdMath.gelu([0.0])[0], 0.0, accuracy: 1e-6)
+        XCTAssertEqual(EarlybirdMath.silu([0.0])[0], 0.0, accuracy: 1e-6)
+
+        let swigluOut = EarlybirdMath.swiglu([3.0, -2.0, 0.0, 2.0])
+        let expectedSilu2: Float = 2.0 / (1.0 + expf(-2.0))
+        XCTAssertEqual(swigluOut.count, 2)
+        XCTAssertEqual(swigluOut[0], 0.0, accuracy: 1e-5)
+        XCTAssertEqual(swigluOut[1], expectedSilu2 * -2.0, accuracy: 1e-5)
+
+        let headVec: [Float] = (0..<40).map { Float($0 + 1) * 0.1 }
+        let invFreq = EarlybirdMath.computeInvFreq(headDim: 40, partialRotaryFactor: 0.8, ropeTheta: 10000.0)
+        XCTAssertEqual(invFreq.count, 16)
+        let rotated = EarlybirdMath.applyPartialRoPE(headVec, pos: 5, invFreq: invFreq)
+        let angle0 = 5.0 * invFreq[0]
+        XCTAssertEqual(rotated[0], headVec[0] * cosf(angle0) - headVec[1] * sinf(angle0), accuracy: 1e-5)
+        XCTAssertEqual(rotated[1], headVec[1] * cosf(angle0) + headVec[0] * sinf(angle0), accuracy: 1e-5)
+        XCTAssertNotEqual(rotated[0], headVec[0])
+        for d in 32..<40 {
+            XCTAssertEqual(rotated[d], headVec[d])
+        }
+    }
+
+    // MARK: - 10. Hybrid Uncertainty Span Extraction & Merging
+
+    func testHybridUncertaintySpanExtractionAndMerging() {
+        let highConfSeg = SegmentResultItem(
+            startMs: 0,
+            endMs: 2000,
+            text: "Clear confident speech",
+            pauseBeforeMs: 0,
+            words: [
+                WordResultItem(word: "Clear", startMs: 0, endMs: 500, confidence: 0.95, timingSource: "earlybird_stream"),
+                WordResultItem(word: "confident", startMs: 500, endMs: 1200, confidence: 0.88, timingSource: "earlybird_stream"),
+                WordResultItem(word: "speech", startMs: 1200, endMs: 2000, confidence: 0.85, timingSource: "earlybird_stream")
+            ]
+        )
+        XCTAssertTrue(HybridASRCoordinator.extractUncertainSpans(segments: [highConfSeg]).isEmpty)
+
+        let mixedSeg = SegmentResultItem(
+            startMs: 0,
+            endMs: 5000,
+            text: "Start maybe unclear middle end",
+            pauseBeforeMs: 0,
+            words: [
+                WordResultItem(word: "Start", startMs: 0, endMs: 500, confidence: 0.95, timingSource: "earlybird_stream"),
+                WordResultItem(word: "maybe", startMs: 1000, endMs: 1200, confidence: 0.42, timingSource: "earlybird_stream"),
+                WordResultItem(word: "unclear", startMs: 1500, endMs: 1800, confidence: 0.55, timingSource: "earlybird_stream"),
+                WordResultItem(word: "middle", startMs: 2500, endMs: 3000, confidence: 0.92, timingSource: "earlybird_stream"),
+                WordResultItem(word: "end", startMs: 4200, endMs: 4600, confidence: 0.30, timingSource: "earlybird_stream")
+            ]
+        )
+
+        let spans = HybridASRCoordinator.extractUncertainSpans(segments: [highConfSeg, mixedSeg])
+        XCTAssertEqual(spans.count, 2)
+        XCTAssertEqual(spans[0], HybridASRCoordinator.UncertainSpan(segmentIndex: 1, startMs: 600, endMs: 2200))
+        XCTAssertEqual(spans[1], HybridASRCoordinator.UncertainSpan(segmentIndex: 1, startMs: 3800, endMs: 5000))
+    }
 }
