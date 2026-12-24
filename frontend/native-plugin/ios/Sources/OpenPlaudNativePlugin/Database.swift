@@ -83,7 +83,7 @@ final class RecordingDatabase {
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
             status TEXT NOT NULL CHECK(status IN ('recording','transcribing','ready','error')),
-            transcription_engine TEXT NOT NULL CHECK(transcription_engine IN ('earlybird','google_agy','apple_speech')),
+            transcription_engine TEXT NOT NULL CHECK(transcription_engine IN ('earlybird','google_agy','apple_speech','apple_dictation')),
             active_audio_asset_id TEXT REFERENCES audio_assets(id),
             spectrogram_path TEXT,
             active_revision_id TEXT,
@@ -166,6 +166,61 @@ final class RecordingDatabase {
         let recCols = try tableColumnsUnsafe("recordings")
         if !recCols.contains("spectrogram_path") {
             try execUnsafe("ALTER TABLE recordings ADD COLUMN spectrogram_path TEXT;")
+        }
+        try migrateRecordingsEngineCheckIfNeededUnsafe()
+    }
+
+    private func migrateRecordingsEngineCheckIfNeededUnsafe() throws {
+        let tableSQL: String? = try {
+            let stmt = try prepareUnsafe("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'recordings';")
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_step(stmt) == SQLITE_ROW else {
+                return nil
+            }
+            return columnOptionalText(stmt, 0)
+        }()
+
+        guard let sql = tableSQL, !sql.contains("'apple_dictation'") else {
+            return
+        }
+
+        try execUnsafe("PRAGMA foreign_keys = OFF;")
+        defer { try? execUnsafe("PRAGMA foreign_keys = ON;") }
+
+        try withTransactionUnsafe {
+            try execUnsafe(
+                """
+                CREATE TABLE recordings_new (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('recording','transcribing','ready','error')),
+                    transcription_engine TEXT NOT NULL CHECK(transcription_engine IN ('earlybird','google_agy','apple_speech','apple_dictation')),
+                    active_audio_asset_id TEXT REFERENCES audio_assets(id),
+                    spectrogram_path TEXT,
+                    active_revision_id TEXT,
+                    total_duration_ms INTEGER NOT NULL DEFAULT 0,
+                    is_stitched INTEGER NOT NULL DEFAULT 0,
+                    error_message TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    archived INTEGER NOT NULL DEFAULT 0
+                );
+
+                INSERT INTO recordings_new (
+                    id, title, status, transcription_engine, active_audio_asset_id,
+                    spectrogram_path, active_revision_id, total_duration_ms, is_stitched,
+                    error_message, created_at, updated_at, archived
+                )
+                SELECT
+                    id, title, status, transcription_engine, active_audio_asset_id,
+                    spectrogram_path, active_revision_id, total_duration_ms, is_stitched,
+                    error_message, created_at, updated_at, archived
+                FROM recordings;
+
+                DROP TABLE recordings;
+                ALTER TABLE recordings_new RENAME TO recordings;
+                """
+            )
         }
     }
 

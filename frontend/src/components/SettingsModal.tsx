@@ -15,6 +15,32 @@ import type {
 
 const DEFAULT_LOCAL_LLM_BASE_URL = "http://127.0.0.1:11434";
 const DEFAULT_AGY_MODEL = "gemini-helium-low";
+const PERSONAL_DICTIONARY_MAX_TERMS = 100;
+const PERSONAL_DICTIONARY_MAX_TERM_LENGTH = 80;
+const PERSONAL_DICTIONARY_SPLIT_RE = /[\r\n,]+/;
+const CONTROL_CHARS_RE = /\p{C}/gu;
+
+function parsePersonalDictionary(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  const terms: string[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(PERSONAL_DICTIONARY_SPLIT_RE)) {
+    const cleaned = part.replace(CONTROL_CHARS_RE, "").trim();
+    if (!cleaned || cleaned.length > PERSONAL_DICTIONARY_MAX_TERM_LENGTH) {
+      continue;
+    }
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    terms.push(cleaned);
+    if (terms.length >= PERSONAL_DICTIONARY_MAX_TERMS) break;
+  }
+  return terms;
+}
+
+function serializePersonalDictionary(terms: string[]): string {
+  return terms.join("\n");
+}
 
 function RefreshIcon({ spinning }: { spinning: boolean }) {
   return (
@@ -67,12 +93,20 @@ function SettingsModalContent({
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isDownloadingSpeechModel, setIsDownloadingSpeechModel] = useState(false);
-  const [speechStatusOverride, setSpeechStatusOverride] =
-    useState<AppleSpeechStatus | null>(null);
+  const [downloadingSpeechEngine, setDownloadingSpeechEngine] = useState<
+    "apple_speech" | "apple_dictation" | null
+  >(null);
+  const [speechStatusOverrides, setSpeechStatusOverrides] = useState<
+    Partial<Record<"apple_speech" | "apple_dictation", AppleSpeechStatus>>
+  >({});
   const [isMutatingEarlybird, setIsMutatingEarlybird] = useState(false);
   const [earlybirdStatusOverride, setEarlybirdStatusOverride] =
     useState<EarlybirdModelStatus | null>(null);
+  const [dictInput, setDictInput] = useState("");
+  const [dictShowTextEditor, setDictShowTextEditor] = useState(false);
+  const [dictTextDraft, setDictTextDraft] = useState<string | null>(null);
+  const [dictError, setDictError] = useState<string | null>(null);
+  const [dictMessage, setDictMessage] = useState<string | null>(null);
   const [smtpPasswordInput, setSmtpPasswordInput] = useState("");
   const [isSavingSmtpPassword, setIsSavingSmtpPassword] = useState(false);
   const [localLlmBaseUrlDraft, setLocalLlmBaseUrlDraft] = useState<string | null>(
@@ -366,6 +400,117 @@ function SettingsModalContent({
     void applyUpdate({ hybrid_uncertainty_routing: enabled });
   };
 
+  const handleBluetoothMicToggle = (enabled: boolean) => {
+    if (!settings || (settings.use_bluetooth_mic ?? false) === enabled) return;
+    void applyUpdate({ use_bluetooth_mic: enabled });
+  };
+
+  const dictionaryTerms = parsePersonalDictionary(settings?.personal_dictionary);
+
+  const persistDictionaryTerms = async (
+    nextTerms: string[],
+    successMsg: string,
+  ): Promise<boolean> => {
+    setDictError(null);
+    setDictMessage(null);
+    const serialized = serializePersonalDictionary(nextTerms);
+    const ok = await applyUpdate({ personal_dictionary: serialized });
+    if (ok) {
+      setDictMessage(successMsg);
+      setDictTextDraft(null);
+    } else {
+      setDictError("Failed to save personal dictionary.");
+    }
+    return ok;
+  };
+
+  const handleAddDictionaryTerm = async () => {
+    if (!settings || isSaving) return;
+    setDictError(null);
+    setDictMessage(null);
+    const cleaned = dictInput.replace(CONTROL_CHARS_RE, "").trim();
+    if (!cleaned) return;
+    if (cleaned.length > PERSONAL_DICTIONARY_MAX_TERM_LENGTH) {
+      setDictError(
+        `Terms must be ${PERSONAL_DICTIONARY_MAX_TERM_LENGTH} characters or fewer.`,
+      );
+      return;
+    }
+    const additions = parsePersonalDictionary(cleaned);
+    if (additions.length === 0) {
+      setDictError(
+        `Enter a valid term (${PERSONAL_DICTIONARY_MAX_TERM_LENGTH} chars max).`,
+      );
+      return;
+    }
+    const existingLower = new Set(dictionaryTerms.map((t) => t.toLowerCase()));
+    const next = [...dictionaryTerms];
+    let addedCount = 0;
+    let skippedDuplicate = 0;
+    let capped = false;
+    for (const term of additions) {
+      if (existingLower.has(term.toLowerCase())) {
+        skippedDuplicate += 1;
+        continue;
+      }
+      if (next.length >= PERSONAL_DICTIONARY_MAX_TERMS) {
+        capped = true;
+        break;
+      }
+      existingLower.add(term.toLowerCase());
+      next.push(term);
+      addedCount += 1;
+    }
+    if (addedCount === 0) {
+      if (capped) {
+        setDictError(
+          `Dictionary limit reached (${PERSONAL_DICTIONARY_MAX_TERMS} terms max).`,
+        );
+      } else if (skippedDuplicate > 0) {
+        setDictError("That term is already in your dictionary.");
+      }
+      return;
+    }
+    const ok = await persistDictionaryTerms(
+      next,
+      capped
+        ? `Added ${addedCount} term(s); capped at ${PERSONAL_DICTIONARY_MAX_TERMS}.`
+        : "Dictionary updated.",
+    );
+    if (ok) {
+      setDictInput("");
+    }
+  };
+
+  const handleRemoveDictionaryTerm = async (termToRemove: string) => {
+    if (!settings || isSaving) return;
+    const next = dictionaryTerms.filter((t) => t !== termToRemove);
+    await persistDictionaryTerms(next, "Term removed.");
+  };
+
+  const handleToggleDictTextEditor = () => {
+    setDictError(null);
+    setDictMessage(null);
+    if (!dictShowTextEditor) {
+      setDictTextDraft(serializePersonalDictionary(dictionaryTerms));
+      setDictShowTextEditor(true);
+    } else {
+      setDictTextDraft(null);
+      setDictShowTextEditor(false);
+    }
+  };
+
+  const handleSaveDictionaryText = async () => {
+    if (!settings || isSaving) return;
+    const rawText =
+      dictTextDraft ?? serializePersonalDictionary(dictionaryTerms);
+    const parsed = parsePersonalDictionary(rawText);
+    const ok = await persistDictionaryTerms(parsed, "Dictionary saved.");
+    if (ok) {
+      setDictTextDraft(serializePersonalDictionary(parsed));
+    }
+  };
+
   const handleDownloadEarlybirdModel = async () => {
     if (isMutatingEarlybird) return;
     setIsMutatingEarlybird(true);
@@ -426,28 +571,38 @@ function SettingsModalContent({
     void applyUpdate({ default_input_device: nextDevice });
   };
 
-  const handleDownloadSpeechModel = async () => {
-    if (isDownloadingSpeechModel) return;
-    setIsDownloadingSpeechModel(true);
+  const handleDownloadSpeechModel = async (
+    targetEngine: "apple_speech" | "apple_dictation",
+  ) => {
+    if (downloadingSpeechEngine !== null) return;
+    setDownloadingSpeechEngine(targetEngine);
     setSaveMessage(null);
     setErrorMessage(null);
+    const label =
+      targetEngine === "apple_dictation"
+        ? "Apple Dictation"
+        : "Apple SpeechAnalyzer";
     try {
-      const status = await api.downloadSpeechModel();
-      setSpeechStatusOverride(status);
+      const status = await api.downloadSpeechModel(targetEngine);
+      setSpeechStatusOverrides((prev) => ({ ...prev, [targetEngine]: status }));
       try {
         await onUpdateSettings({});
       } catch {
         // Keep local speech status override visible if refresh fails.
       }
-      setSaveMessage(status.installed ? "Speech model ready." : "Speech model status updated.");
+      setSaveMessage(
+        status.installed
+          ? `${label} model ready.`
+          : `${label} model status updated.`,
+      );
     } catch (err) {
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : "Failed to prepare English speech model.",
+          : `Failed to prepare ${label} English model.`,
       );
     } finally {
-      setIsDownloadingSpeechModel(false);
+      setDownloadingSpeechEngine(null);
     }
   };
 
@@ -503,13 +658,18 @@ function SettingsModalContent({
   };
 
   const effectiveSpeechStatus =
-    speechStatusOverride ?? settings?.apple_speech_status ?? null;
+    speechStatusOverrides.apple_speech ?? settings?.apple_speech_status ?? null;
+  const effectiveDictationStatus =
+    speechStatusOverrides.apple_dictation ??
+    settings?.apple_dictation_status ??
+    null;
   const effectiveEarlybirdStatus =
     earlybirdStatusOverride ?? settings?.earlybird_status ?? null;
   const foundationStatus = settings?.apple_foundation_status ?? null;
   const autoChunkSeconds = settings?.auto_chunk_seconds ?? 0;
   const rollingBufferEnabled = settings?.rolling_buffer_enabled ?? false;
   const hybridUncertaintyRouting = settings?.hybrid_uncertainty_routing ?? true;
+  const useBluetoothMic = settings?.use_bluetooth_mic ?? false;
   const currentEngine: AsrEngine =
     settings?.default_asr_engine ?? (isIos ? "apple_speech" : "earlybird");
   const currentAgyModel = settings?.agy_model || DEFAULT_AGY_MODEL;
@@ -595,7 +755,11 @@ function SettingsModalContent({
                   className="segmented"
                   role="radiogroup"
                   aria-label="Default transcription engine"
-                  style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr" }}
+                  style={{
+                    width: "100%",
+                    display: "grid",
+                    gridTemplateColumns: "1fr 1fr 1fr",
+                  }}
                 >
                   <button
                     type="button"
@@ -605,7 +769,17 @@ function SettingsModalContent({
                     disabled={!settings || isSaving}
                     onClick={() => handleEngineSelect("apple_speech")}
                   >
-                    Apple SpeechAnalyzer
+                    SpeechAnalyzer
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={currentEngine === "apple_dictation"}
+                    className={currentEngine === "apple_dictation" ? "active" : ""}
+                    disabled={!settings || isSaving}
+                    onClick={() => handleEngineSelect("apple_dictation")}
+                  >
+                    Apple Dictation
                   </button>
                   <button
                     type="button"
@@ -615,11 +789,11 @@ function SettingsModalContent({
                     disabled={!settings || isSaving}
                     onClick={() => handleEngineSelect("earlybird")}
                   >
-                    Earlybird-29M (17 MB)
+                    Earlybird-29M
                   </button>
                 </div>
                 <span className="field-help">
-                  Switch between Apple on-device recognition and the compact Earlybird-29M CoreML model.
+                  Switch between Apple SpeechAnalyzer, Apple Dictation (supports Personal Dictionary biasing), and the compact Earlybird-29M CoreML model.
                 </span>
               </div>
 
@@ -668,14 +842,71 @@ function SettingsModalContent({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    disabled={!settings || isDownloadingSpeechModel}
+                    disabled={!settings || downloadingSpeechEngine !== null}
                     onClick={() => {
-                      void handleDownloadSpeechModel();
+                      void handleDownloadSpeechModel("apple_speech");
                     }}
                   >
-                    {isDownloadingSpeechModel
+                    {downloadingSpeechEngine === "apple_speech"
                       ? "Preparing..."
                       : "Prepare / Download English Speech Model"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-subcard">
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span className="field-label">
+                    Apple Dictation (On-Device Offline)
+                  </span>
+                  {effectiveDictationStatus && (
+                    <span
+                      className={
+                        effectiveDictationStatus.installed
+                          ? "pill pill-accent"
+                          : "pill pill-warn"
+                      }
+                    >
+                      {effectiveDictationStatus.installed
+                        ? "Model Installed"
+                        : effectiveDictationStatus.available
+                          ? "Model Not Installed"
+                          : "Unavailable"}
+                    </span>
+                  )}
+                </div>
+                <span className="field-help">
+                  {effectiveDictationStatus?.message ||
+                    "Uses on-device Apple Dictation transcriber with Personal Dictionary vocabulary biasing."}
+                </span>
+                {effectiveDictationStatus?.locale && (
+                  <span
+                    className="field-help"
+                    style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}
+                  >
+                    Locale: {effectiveDictationStatus.locale}
+                  </span>
+                )}
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!settings || downloadingSpeechEngine !== null}
+                    onClick={() => {
+                      void handleDownloadSpeechModel("apple_dictation");
+                    }}
+                  >
+                    {downloadingSpeechEngine === "apple_dictation"
+                      ? "Preparing..."
+                      : "Prepare / Download Dictation Model"}
                   </button>
                 </div>
               </div>
@@ -779,6 +1010,34 @@ function SettingsModalContent({
                 </label>
                 <span className="field-help">
                   Automatically re-checks spans under 70% confidence with Apple SpeechAnalyzer before auto-discarding raw audio.
+                </span>
+              </div>
+
+              <div className="settings-subcard">
+                <span className="field-label">Microphone Input</span>
+                <label
+                  htmlFor="settings-use-bluetooth-mic"
+                  style={{
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: 8,
+                    cursor: !settings || isSaving ? "not-allowed" : "pointer",
+                    fontSize: 13,
+                    color: "var(--ink)",
+                  }}
+                >
+                  <input
+                    id="settings-use-bluetooth-mic"
+                    type="checkbox"
+                    checked={useBluetoothMic}
+                    disabled={!settings || isSaving}
+                    style={{ marginTop: 3, accentColor: "var(--accent)" }}
+                    onChange={(e) => handleBluetoothMicToggle(e.target.checked)}
+                  />
+                  <span>Use Bluetooth headset microphone</span>
+                </label>
+                <span className="field-help">
+                  When off (default), OpenPlaud always uses the built-in iPhone microphone in Measurement mode, even if Bluetooth headphones are connected. When on, OpenPlaud allows connected Bluetooth mics using full-bandwidth mode on iOS 26+ (falling back to HFP if unsupported).
                 </span>
               </div>
 
@@ -1047,6 +1306,158 @@ function SettingsModalContent({
               </div>
             </div>
           )}
+
+          <div className="settings-subcard">
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <span className="field-label">Personal Dictionary (Offline)</span>
+              <span className="pill">
+                {dictionaryTerms.length} / {PERSONAL_DICTIONARY_MAX_TERMS}
+              </span>
+            </div>
+            <span className="field-help">
+              Stored locally as plain text. Biases Apple Dictation on iOS and guides Polish with AI spelling on iOS and Windows.
+            </span>
+
+            <div className="row-inline" style={{ gap: 6 }}>
+              <input
+                id="settings-dict-input"
+                type="text"
+                className="text-input"
+                style={{ flex: "1 1 auto", minWidth: 0 }}
+                value={dictInput}
+                placeholder="Add name, acronym, or term..."
+                maxLength={PERSONAL_DICTIONARY_MAX_TERM_LENGTH}
+                disabled={
+                  !settings ||
+                  isSaving ||
+                  dictionaryTerms.length >= PERSONAL_DICTIONARY_MAX_TERMS
+                }
+                onChange={(e) => {
+                  setDictInput(e.target.value);
+                  if (dictError) setDictError(null);
+                  if (dictMessage) setDictMessage(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleAddDictionaryTerm();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={
+                  !settings ||
+                  isSaving ||
+                  !dictInput.trim() ||
+                  dictionaryTerms.length >= PERSONAL_DICTIONARY_MAX_TERMS
+                }
+                onClick={() => {
+                  void handleAddDictionaryTerm();
+                }}
+              >
+                Add
+              </button>
+            </div>
+
+            {dictError && (
+              <span className="field-help" style={{ color: "var(--warn-ink)" }}>
+                {dictError}
+              </span>
+            )}
+            {dictMessage && !dictError && (
+              <span
+                className="field-help"
+                style={{ color: "var(--accent)" }}
+                aria-live="polite"
+              >
+                {dictMessage}
+              </span>
+            )}
+
+            {dictionaryTerms.length > 0 ? (
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: 6,
+                }}
+              >
+                {dictionaryTerms.map((term) => (
+                  <span key={term} className="dict-chip">
+                    <span className="dict-chip-label">{term}</span>
+                    <button
+                      type="button"
+                      className="dict-chip-remove"
+                      aria-label={`Remove ${term}`}
+                      title={`Remove ${term}`}
+                      disabled={!settings || isSaving}
+                      onClick={() => {
+                        void handleRemoveDictionaryTerm(term);
+                      }}
+                    >
+                      &times;
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <span className="field-help">No custom terms saved yet.</span>
+            )}
+
+            <div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!settings || isSaving}
+                onClick={handleToggleDictTextEditor}
+              >
+                {dictShowTextEditor ? "Done editing text" : "Edit as text"}
+              </button>
+            </div>
+
+            {dictShowTextEditor && (
+              <div className="field-row" style={{ gap: 6 }}>
+                <textarea
+                  id="settings-dict-textarea"
+                  className="text-input"
+                  rows={5}
+                  value={
+                    dictTextDraft ??
+                    serializePersonalDictionary(dictionaryTerms)
+                  }
+                  placeholder="One term per line (max 100 terms, 80 chars each)"
+                  disabled={!settings || isSaving}
+                  onChange={(e) => {
+                    setDictTextDraft(e.target.value);
+                    if (dictError) setDictError(null);
+                    if (dictMessage) setDictMessage(null);
+                  }}
+                />
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!settings || isSaving}
+                    onClick={() => {
+                      void handleSaveDictionaryText();
+                    }}
+                  >
+                    Save Dictionary
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="prompt-readonly-card">
             <span className="field-label">Polish with AI Prompt (Hardcoded)</span>

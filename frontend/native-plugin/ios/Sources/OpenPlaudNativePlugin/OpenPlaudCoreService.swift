@@ -13,6 +13,8 @@ final class OpenPlaudCoreService {
     private static let keyAutoChunkSeconds = settingsPrefix + "auto_chunk_seconds"
     private static let keyRollingBufferEnabled = settingsPrefix + "rolling_buffer_enabled"
     private static let keyHybridUncertaintyRouting = settingsPrefix + "hybrid_uncertainty_routing"
+    private static let keyUseBluetoothMic = settingsPrefix + "use_bluetooth_mic"
+    private static let keyPersonalDictionary = settingsPrefix + "personal_dictionary"
     private static let keySmtpHost = settingsPrefix + "smtp_host"
     private static let keySmtpPort = settingsPrefix + "smtp_port"
     private static let keySmtpUsername = settingsPrefix + "smtp_username"
@@ -20,7 +22,7 @@ final class OpenPlaudCoreService {
     private static let keySmtpUseTLS = settingsPrefix + "smtp_use_tls"
     private static let keyDefaultEmailTo = settingsPrefix + "default_email_to"
 
-    private static let supportedAsrEngines: Set<String> = ["apple_speech", "earlybird", "google_agy"]
+    private static let supportedAsrEngines: Set<String> = ["apple_speech", "apple_dictation", "earlybird", "google_agy"]
     private static let supportedRefinementProviders: Set<String> = ["apple_foundation", "stub"]
     private static let validCarryoverProviders: Set<String> = [
         "stub", "google_agy", "local_llm", "apple_foundation", "manual"
@@ -238,6 +240,21 @@ final class OpenPlaudCoreService {
         return userDefaults.bool(forKey: Self.keyHybridUncertaintyRouting)
     }
 
+    var useBluetoothMic: Bool {
+        if userDefaults.object(forKey: Self.keyUseBluetoothMic) == nil {
+            return false
+        }
+        return userDefaults.bool(forKey: Self.keyUseBluetoothMic)
+    }
+
+    var personalDictionary: String {
+        userDefaults.string(forKey: Self.keyPersonalDictionary) ?? ""
+    }
+
+    var personalDictionaryTerms: [String] {
+        PersonalDictionaryParser.parse(personalDictionary)
+    }
+
     var smtpHost: String? {
         nonEmpty(userDefaults.string(forKey: Self.keySmtpHost))
     }
@@ -359,7 +376,8 @@ final class OpenPlaudCoreService {
     }
 
     func getSettings() async -> [String: Any] {
-        let speechStatus = await SpeechService.checkAssetStatus()
+        let speechStatus = await SpeechService.checkAssetStatus(mode: .speechTranscriber)
+        let dictationStatus = await SpeechService.checkAssetStatus(mode: .dictationTranscriber)
         let foundationStatus = AppleFoundationRefinementProvider.availabilityStatus()
         let host = smtpHost
         let username = smtpUsername
@@ -383,6 +401,8 @@ final class OpenPlaudCoreService {
             "auto_chunk_seconds": autoChunkSeconds,
             "rolling_buffer_enabled": rollingBufferEnabled,
             "hybrid_uncertainty_routing": hybridUncertaintyRouting,
+            "use_bluetooth_mic": useBluetoothMic,
+            "personal_dictionary": personalDictionary,
             "local_llm_base_url": "",
             "local_llm_model": NSNull(),
             "smtp_host": host ?? NSNull(),
@@ -395,6 +415,7 @@ final class OpenPlaudCoreService {
             "smtp_configured": smtpConfigured,
             "polish_prompt_summary": OpenPlaudConstants.polishPromptSummary,
             "apple_speech_status": speechStatus.toDictionary(),
+            "apple_dictation_status": dictationStatus.toDictionary(),
             "apple_foundation_status": foundationStatus.toDictionary(),
             "earlybird_status": earlybirdModelManager.status().toDictionary()
         ]
@@ -435,14 +456,37 @@ final class OpenPlaudCoreService {
                 userDefaults.set(seconds, forKey: Self.keyAutoChunkSeconds)
             }
         }
+        var shouldRestartRollingBuffer = false
+        if let useBT = updates["use_bluetooth_mic"] as? Bool {
+            let previousUseBT = useBluetoothMic
+            userDefaults.set(useBT, forKey: Self.keyUseBluetoothMic)
+            if useBT != previousUseBT {
+                shouldRestartRollingBuffer = true
+            }
+        }
+        if updates.keys.contains("personal_dictionary") {
+            let rawDict = updates["personal_dictionary"]
+            if rawDict == nil || rawDict is NSNull {
+                userDefaults.set("", forKey: Self.keyPersonalDictionary)
+            } else if let strDict = rawDict as? String {
+                let normalized = PersonalDictionaryParser.serialize(PersonalDictionaryParser.parse(strDict))
+                userDefaults.set(normalized, forKey: Self.keyPersonalDictionary)
+            }
+        }
+        let isIdleForRolling = withStateLock { recorders.isEmpty }
         if let rollingEnabled = updates["rolling_buffer_enabled"] as? Bool {
             userDefaults.set(rollingEnabled, forKey: Self.keyRollingBufferEnabled)
-            let isIdle = withStateLock { recorders.isEmpty }
-            if rollingEnabled && isIdle {
-                try? rollingBufferService.start()
+            if rollingEnabled && isIdleForRolling {
+                if shouldRestartRollingBuffer && rollingBufferService.isArmed {
+                    rollingBufferService.stop()
+                }
+                try? rollingBufferService.start(useBluetoothMic: useBluetoothMic)
             } else if !rollingEnabled {
                 rollingBufferService.stop()
             }
+        } else if shouldRestartRollingBuffer && rollingBufferEnabled && rollingBufferService.isArmed && isIdleForRolling {
+            rollingBufferService.stop()
+            try? rollingBufferService.start(useBluetoothMic: useBluetoothMic)
         }
         if let hybridRouting = updates["hybrid_uncertainty_routing"] as? Bool {
             userDefaults.set(hybridRouting, forKey: Self.keyHybridUncertaintyRouting)
@@ -528,8 +572,11 @@ final class OpenPlaudCoreService {
         ]
     }
 
-    func downloadSpeechModel() async throws -> AppleSpeechStatus {
-        try await SpeechService.ensureAssetsInstalled()
+    func downloadSpeechModel(engine: String? = nil) async throws -> AppleSpeechStatus {
+        let mode: SpeechService.AppleSpeechMode = (engine == "apple_dictation")
+            ? .dictationTranscriber
+            : .speechTranscriber
+        return try await SpeechService.ensureAssetsInstalled(mode: mode)
     }
 
     func downloadEarlybirdModel() async throws -> EarlybirdModelStatus {
@@ -553,7 +600,7 @@ final class OpenPlaudCoreService {
         if requested == "google_agy" {
             return "apple_speech"
         }
-        guard requested == "apple_speech" || requested == "earlybird" else {
+        guard requested == "apple_speech" || requested == "apple_dictation" || requested == "earlybird" else {
             throw OpenPlaudError.invalidArgument("Unsupported ASR engine on iOS: \(requested)")
         }
         return requested
@@ -790,7 +837,8 @@ final class OpenPlaudCoreService {
                         "error": message
                     ]
                 )
-            }
+            },
+            useBluetoothMic: useBluetoothMic
         )
 
         do {
@@ -807,7 +855,13 @@ final class OpenPlaudCoreService {
         var stopLiveClosure: (() async -> Void)?
         if liveTranscriptionEnabled && permissions.speech {
             if #available(iOS 26.0, *) {
-                let session = LiveSpeechSession { [weak self, weak box] event in
+                let liveMode: SpeechService.AppleSpeechMode = (chosenEngine == "apple_dictation")
+                    ? .dictationTranscriber
+                    : .speechTranscriber
+                let session = LiveSpeechSession(
+                    mode: liveMode,
+                    customTerms: personalDictionaryTerms
+                ) { [weak self, weak box] event in
                     guard let self = self, let targetId = box?.currentRecordingId else { return }
                     self.emitRecordingEvent(recordingId: targetId, payload: event)
                 }
@@ -1193,7 +1247,7 @@ final class OpenPlaudCoreService {
 
         let isIdle = withStateLock { recorders.isEmpty }
         if rollingBufferEnabled && isIdle && !rollingBufferService.isArmed {
-            try? rollingBufferService.start()
+            try? rollingBufferService.start(useBluetoothMic: useBluetoothMic)
         }
 
         return try getRecordingDetail(id: recId)
@@ -1262,7 +1316,7 @@ final class OpenPlaudCoreService {
         )
 
         if isNowIdle && rollingBufferEnabled && !rollingBufferService.isArmed {
-            try? rollingBufferService.start()
+            try? rollingBufferService.start(useBluetoothMic: useBluetoothMic)
         }
 
         return try getRecordingDetail(id: id)
@@ -1436,15 +1490,21 @@ final class OpenPlaudCoreService {
                         segments: primarySegments,
                         wavURL: wavURL,
                         tmpDir: tmpDir,
-                        speechService: speechService
+                        speechService: speechService,
+                        customTerms: personalDictionaryTerms
                     )
                 } else {
                     resultSegments = primarySegments
                 }
             } else {
+                let speechMode: SpeechService.AppleSpeechMode = (engineName == "apple_dictation")
+                    ? .dictationTranscriber
+                    : .speechTranscriber
                 resultSegments = try await speechService.transcribeFile(
                     wavURL: wavURL,
-                    durationMs: asset.durationMs
+                    durationMs: asset.durationMs,
+                    mode: speechMode,
+                    customTerms: personalDictionaryTerms
                 ) { [weak self] index, total, seg in
                     self?.emitRecordingEvent(
                         recordingId: recordingId,
@@ -1688,7 +1748,7 @@ final class OpenPlaudCoreService {
             SegmentInputItem(id: $0.id, text: activeMap[$0.id] ?? $0.rawText)
         }
 
-        let result = try await refiner.refine(segments: currentInputs)
+        let result = try await refiner.refine(segments: currentInputs, customTerms: personalDictionaryTerms)
         let (retentionScore, flaggedIds) = RetentionGuardrail.computeRetentionScore(
             rawSegments: rawInputs,
             refinedMap: result.segmentMap

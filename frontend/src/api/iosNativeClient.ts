@@ -114,7 +114,9 @@ interface OpenPlaudNativeBridge {
     version: ExportVersion;
     include_timestamps: boolean;
   }): Promise<{ shared: boolean }>;
-  downloadSpeechModel(): Promise<AppleSpeechStatus>;
+  downloadSpeechModel(params?: {
+    engine?: "apple_speech" | "apple_dictation";
+  }): Promise<AppleSpeechStatus>;
   downloadEarlybirdModel(): Promise<EarlybirdModelStatus>;
   deleteEarlybirdModel(): Promise<EarlybirdModelStatus>;
   sendExportEmail(
@@ -230,6 +232,12 @@ export const iosNativeApi: typeof httpApi = {
       Object.prototype.hasOwnProperty.call(updates, "hybrid_uncertainty_routing")
     ) {
       payload.hybrid_uncertainty_routing = updates.hybrid_uncertainty_routing;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, "use_bluetooth_mic")) {
+      payload.use_bluetooth_mic = updates.use_bluetooth_mic;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, "personal_dictionary")) {
+      payload.personal_dictionary = updates.personal_dictionary;
     }
     if (Object.prototype.hasOwnProperty.call(updates, "local_llm_base_url")) {
       payload.local_llm_base_url = updates.local_llm_base_url;
@@ -425,8 +433,10 @@ export const iosNativeApi: typeof httpApi = {
     });
   },
 
-  downloadSpeechModel(): Promise<AppleSpeechStatus> {
-    return native.downloadSpeechModel();
+  downloadSpeechModel(
+    engine?: "apple_speech" | "apple_dictation",
+  ): Promise<AppleSpeechStatus> {
+    return native.downloadSpeechModel(engine ? { engine } : {});
   },
 
   downloadEarlybirdModel(): Promise<EarlybirdModelStatus> {

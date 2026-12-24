@@ -31,6 +31,7 @@ _PERSISTED_KEYS = (
     "smtp_from_email",
     "smtp_use_tls",
     "default_email_to",
+    "personal_dictionary",
 )
 _OPTIONAL_STR_PERSISTED_KEYS = (
     "local_llm_model",
@@ -84,6 +85,7 @@ class Settings(BaseSettings):
     smtp_from_email: str | None = None
     smtp_use_tls: bool = True
     default_email_to: str | None = None
+    personal_dictionary: str = ""
 
     agy_executable: str | None = None
     agy_model: str = "gemini-helium-low"
@@ -240,6 +242,14 @@ class Settings(BaseSettings):
         if "smtp_use_tls" in raw and isinstance(raw["smtp_use_tls"], bool):
             self.smtp_use_tls = raw["smtp_use_tls"]
             applied["smtp_use_tls"] = self.smtp_use_tls
+        if "personal_dictionary" in raw:
+            value = raw["personal_dictionary"]
+            if value is None:
+                self.personal_dictionary = ""
+                applied["personal_dictionary"] = ""
+            elif isinstance(value, str):
+                self.personal_dictionary = value
+                applied["personal_dictionary"] = value
         return applied
 
     def save_persisted_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
@@ -346,6 +356,17 @@ class Settings(BaseSettings):
                     raise ValueError(f"smtp_use_tls must be bool, got {value!r}")
                 current[key] = value
                 self.smtp_use_tls = value
+            elif key == "personal_dictionary":
+                if value is None:
+                    current[key] = ""
+                    self.personal_dictionary = ""
+                elif isinstance(value, str):
+                    current[key] = value
+                    self.personal_dictionary = value
+                else:
+                    raise ValueError(
+                        f"personal_dictionary must be str or None, got {value!r}"
+                    )
 
         persisted_snapshot = {
             "default_asr_engine": current.get("default_asr_engine", self.default_asr_engine),
@@ -377,6 +398,9 @@ class Settings(BaseSettings):
             "smtp_from_email": current.get("smtp_from_email", self.smtp_from_email),
             "smtp_use_tls": current.get("smtp_use_tls", self.smtp_use_tls),
             "default_email_to": current.get("default_email_to", self.default_email_to),
+            "personal_dictionary": current.get(
+                "personal_dictionary", self.personal_dictionary
+            ),
         }
         self.settings_file.write_text(
             json.dumps(persisted_snapshot, indent=2) + "\n",

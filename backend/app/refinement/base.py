@@ -23,5 +23,9 @@ class RefinementResult:
 
 class RefinementProvider(ABC):
     @abstractmethod
-    def refine(self, segments: list[SegmentInput]) -> RefinementResult:
+    def refine(
+        self,
+        segments: list[SegmentInput],
+        personal_dictionary: list[str] | None = None,
+    ) -> RefinementResult:
         """Clean transcript segments while preserving all spoken content."""

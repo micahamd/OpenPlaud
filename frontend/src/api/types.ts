@@ -1,4 +1,8 @@
-export type AsrEngine = "earlybird" | "google_agy" | "apple_speech";
+export type AsrEngine =
+  | "earlybird"
+  | "google_agy"
+  | "apple_speech"
+  | "apple_dictation";
 
 export type RefinementProvider =
   | "google_agy"
@@ -79,6 +83,8 @@ export interface SettingsData {
   auto_chunk_seconds?: number;
   rolling_buffer_enabled?: boolean;
   hybrid_uncertainty_routing?: boolean;
+  use_bluetooth_mic?: boolean;
+  personal_dictionary?: string;
   local_llm_base_url: string;
   local_llm_model: string | null;
   smtp_host: string | null;
@@ -91,6 +97,7 @@ export interface SettingsData {
   smtp_configured: boolean;
   polish_prompt_summary?: string;
   apple_speech_status?: AppleSpeechStatus;
+  apple_dictation_status?: AppleSpeechStatus;
   apple_foundation_status?: AppleFoundationStatus;
   earlybird_status?: EarlybirdModelStatus;
 }
@@ -138,6 +145,8 @@ export interface SettingsUpdate {
   auto_chunk_seconds?: number;
   rolling_buffer_enabled?: boolean;
   hybrid_uncertainty_routing?: boolean;
+  use_bluetooth_mic?: boolean;
+  personal_dictionary?: string;
   local_llm_base_url?: string;
   local_llm_model?: string | null;
   smtp_host?: string | null;

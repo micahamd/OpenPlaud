@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import XCTest
 @testable import OpenPlaudNativePlugin
 
@@ -1038,5 +1039,259 @@ final class OpenPlaudNativeTests: XCTestCase {
             .split(whereSeparator: { $0.isWhitespace })
             .map(String.init)
         XCTAssertEqual(rejoinedUnpunctuatedWords, unpunctuatedWords)
+    }
+
+    // MARK: - 12. Bluetooth Mic Audio Session Config & Settings Persistence
+
+    func testBluetoothMicAudioSessionConfigAndSettingsPersistence() async throws {
+        #if os(iOS)
+        let builtInConfig = AudioRecorderService.resolvedAudioSessionConfig(useBluetoothMic: false)
+        XCTAssertEqual(builtInConfig.mode, .measurement)
+        XCTAssertFalse(builtInConfig.options.contains(.allowBluetoothHFP))
+        XCTAssertTrue(builtInConfig.preferBuiltInMic)
+        if #available(iOS 26.0, *) {
+            XCTAssertFalse(builtInConfig.options.contains(.bluetoothHighQualityRecording))
+        }
+
+        let bluetoothConfig = AudioRecorderService.resolvedAudioSessionConfig(useBluetoothMic: true)
+        XCTAssertEqual(bluetoothConfig.mode, .default)
+        XCTAssertTrue(bluetoothConfig.options.contains(.allowBluetoothHFP))
+        XCTAssertFalse(bluetoothConfig.preferBuiltInMic)
+        if #available(iOS 26.0, *) {
+            XCTAssertTrue(bluetoothConfig.options.contains(.bluetoothHighQualityRecording))
+        }
+        #endif
+
+        let baseURL = tempDir.appendingPathComponent("bt_settings_test")
+        let core = try OpenPlaudCoreService(
+            baseURL: baseURL,
+            userDefaults: userDefaults,
+            keychain: keychain
+        )
+        defer {
+            core.rollingBufferService.stop()
+        }
+
+        XCTAssertFalse(core.useBluetoothMic)
+        let initial = await core.getSettings()
+        XCTAssertEqual(initial["use_bluetooth_mic"] as? Bool, false)
+
+        let updated = try await core.updateSettings(["use_bluetooth_mic": true])
+        XCTAssertEqual(updated["use_bluetooth_mic"] as? Bool, true)
+        XCTAssertTrue(core.useBluetoothMic)
+
+        let reloaded = try OpenPlaudCoreService(
+            baseURL: baseURL,
+            userDefaults: userDefaults,
+            keychain: keychain
+        )
+        XCTAssertTrue(reloaded.useBluetoothMic)
+    }
+
+    // MARK: - 13. Database Migration Supports Apple Dictation Engine
+
+    func testDatabaseMigrationSupportsAppleDictationEngine() throws {
+        let legacyURL = tempDir.appendingPathComponent("legacy_openplaud.db")
+        var rawDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(legacyURL.path, &rawDB), SQLITE_OK)
+        guard let handle = rawDB else {
+            XCTFail("Failed to open legacy SQLite database.")
+            return
+        }
+
+        let legacySQL = """
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE audio_assets (
+            id TEXT PRIMARY KEY,
+            file_path TEXT NOT NULL,
+            sample_rate INTEGER NOT NULL DEFAULT 16000,
+            channels INTEGER NOT NULL DEFAULT 1,
+            duration_ms INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            audio_discarded INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE recordings (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('recording','transcribing','ready','error')),
+            transcription_engine TEXT NOT NULL CHECK(transcription_engine IN ('earlybird','google_agy','apple_speech')),
+            active_audio_asset_id TEXT REFERENCES audio_assets(id),
+            spectrogram_path TEXT,
+            active_revision_id TEXT,
+            total_duration_ms INTEGER NOT NULL DEFAULT 0,
+            is_stitched INTEGER NOT NULL DEFAULT 0,
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            archived INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE recording_clips (
+            id TEXT PRIMARY KEY,
+            recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+            order_index INTEGER NOT NULL,
+            source_asset_id TEXT NOT NULL REFERENCES audio_assets(id),
+            source_start_ms INTEGER NOT NULL,
+            source_end_ms INTEGER NOT NULL,
+            timeline_start_ms INTEGER NOT NULL,
+            timeline_end_ms INTEGER NOT NULL,
+            source_recording_id TEXT
+        );
+        CREATE TABLE transcript_segments (
+            id TEXT PRIMARY KEY,
+            recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+            clip_id TEXT NOT NULL REFERENCES recording_clips(id) ON DELETE CASCADE,
+            order_index INTEGER NOT NULL,
+            start_ms INTEGER NOT NULL,
+            end_ms INTEGER NOT NULL,
+            raw_text TEXT NOT NULL,
+            pause_before_ms INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE transcript_words (
+            id TEXT PRIMARY KEY,
+            segment_id TEXT NOT NULL REFERENCES transcript_segments(id) ON DELETE CASCADE,
+            recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+            order_index INTEGER NOT NULL,
+            word TEXT NOT NULL,
+            start_ms INTEGER NOT NULL,
+            end_ms INTEGER NOT NULL,
+            confidence REAL NOT NULL DEFAULT 1.0,
+            timing_source TEXT NOT NULL CHECK(timing_source IN ('earlybird_stream','vad_interpolated'))
+        );
+        CREATE TABLE refinement_revisions (
+            id TEXT PRIMARY KEY,
+            recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+            provider TEXT NOT NULL CHECK(provider IN ('stub','google_agy','local_llm','apple_foundation','manual')),
+            model_name TEXT NOT NULL,
+            prompt_version TEXT NOT NULL,
+            parent_revision_id TEXT,
+            segment_map_json TEXT NOT NULL,
+            full_refined_text TEXT NOT NULL,
+            retention_score REAL NOT NULL DEFAULT 1.0,
+            flagged_segment_ids_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL
+        );
+
+        INSERT INTO audio_assets (id, file_path, sample_rate, channels, duration_ms, sha256, audio_discarded, created_at)
+        VALUES ('asset-1', '/tmp/legacy.wav', 16000, 1, 2000, 'abc123', 0, '2026-01-01T00:00:00.000Z');
+        INSERT INTO recordings (
+            id, title, status, transcription_engine, active_audio_asset_id,
+            spectrogram_path, active_revision_id, total_duration_ms, is_stitched,
+            error_message, created_at, updated_at, archived
+        )
+        VALUES (
+            'rec-1', 'Legacy Recording', 'ready', 'apple_speech', 'asset-1',
+            NULL, 'rev-1', 2000, 0,
+            NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 0
+        );
+        INSERT INTO recording_clips (
+            id, recording_id, order_index, source_asset_id, source_start_ms,
+            source_end_ms, timeline_start_ms, timeline_end_ms, source_recording_id
+        )
+        VALUES ('clip-1', 'rec-1', 0, 'asset-1', 0, 2000, 0, 2000, NULL);
+        INSERT INTO transcript_segments (
+            id, recording_id, clip_id, order_index, start_ms, end_ms, raw_text, pause_before_ms
+        )
+        VALUES ('seg-1', 'rec-1', 'clip-1', 0, 0, 2000, 'hello world', 0);
+        INSERT INTO transcript_words (
+            id, segment_id, recording_id, order_index, word, start_ms, end_ms, confidence, timing_source
+        )
+        VALUES ('word-1', 'seg-1', 'rec-1', 0, 'hello', 0, 900, 0.99, 'earlybird_stream');
+        INSERT INTO refinement_revisions (
+            id, recording_id, provider, model_name, prompt_version, parent_revision_id,
+            segment_map_json, full_refined_text, retention_score, flagged_segment_ids_json, created_at
+        )
+        VALUES (
+            'rev-1', 'rec-1', 'manual', 'user', 'manual_v1', NULL,
+            '{"seg-1":"Hello world."}', 'Hello world.', 1.0, '[]', '2026-01-01T00:00:00.000Z'
+        );
+        """
+
+        var errMsg: UnsafeMutablePointer<CChar>?
+        let rc = sqlite3_exec(handle, legacySQL, nil, nil, &errMsg)
+        if let errMsg = errMsg {
+            let msg = String(cString: errMsg)
+            sqlite3_free(errMsg)
+            sqlite3_close(handle)
+            XCTFail("Failed to seed legacy DB: \(msg)")
+            return
+        }
+        XCTAssertEqual(rc, SQLITE_OK)
+        sqlite3_close(handle)
+
+        let migratedDB = try RecordingDatabase(dbURL: legacyURL)
+        let legacyDetail = try XCTUnwrap(migratedDB.getRecordingDetail(id: "rec-1"))
+        XCTAssertEqual(legacyDetail.title, "Legacy Recording")
+        XCTAssertEqual(legacyDetail.transcriptionEngine, "apple_speech")
+        XCTAssertEqual(legacyDetail.clips.count, 1)
+        XCTAssertEqual(legacyDetail.clips.first?.id, "clip-1")
+        XCTAssertEqual(legacyDetail.segments.count, 1)
+        XCTAssertEqual(legacyDetail.segments.first?.id, "seg-1")
+        XCTAssertEqual(legacyDetail.segments.first?.words.count, 1)
+        XCTAssertEqual(legacyDetail.segments.first?.words.first?.id, "word-1")
+        XCTAssertEqual(legacyDetail.revisions.count, 1)
+        XCTAssertEqual(legacyDetail.revisions.first?.id, "rev-1")
+        XCTAssertEqual(legacyDetail.activeRevisionId, "rev-1")
+
+        let dictationRec = try migratedDB.createRecording(
+            title: "Dictation Note",
+            transcriptionEngine: "apple_dictation",
+            status: "ready"
+        )
+        XCTAssertEqual(dictationRec.transcriptionEngine, "apple_dictation")
+        let dictationReadBack = try XCTUnwrap(migratedDB.getRecordingDetail(id: dictationRec.id))
+        XCTAssertEqual(dictationReadBack.transcriptionEngine, "apple_dictation")
+    }
+
+    // MARK: - 14. Personal Dictionary Parsing, Persistence & Prompt Injection
+
+    func testPersonalDictionaryParsingPersistenceAndPromptInjection() async throws {
+        let tooLong = String(repeating: "x", count: PersonalDictionaryParser.maxTermLength + 1)
+        let rawInput = "  OpenPlaud, Earlybird\r\nopenplaud\n\u{0007}CoreML\u{001B}, , \(tooLong),   SwiftUI  "
+        let parsed = PersonalDictionaryParser.parse(rawInput)
+        XCTAssertEqual(parsed, ["OpenPlaud", "Earlybird", "CoreML", "SwiftUI"])
+
+        var manyTerms = (0..<115).map { "Term\($0)" }
+        manyTerms.insert("term0", at: 50)
+        let capped = PersonalDictionaryParser.parse(manyTerms.joined(separator: "\n"))
+        XCTAssertEqual(capped.count, PersonalDictionaryParser.maxTerms)
+        XCTAssertEqual(capped.first, "Term0")
+        XCTAssertEqual(capped.last, "Term99")
+
+        let serialized = PersonalDictionaryParser.serialize(["  Alpha ", "alpha", "Beta, Gamma", "", tooLong])
+        XCTAssertEqual(serialized, "Alpha\nBeta\nGamma")
+
+        let emptyInstructions = AppleFoundationRefinementProvider.buildInstructions(customTerms: [])
+        XCTAssertFalse(emptyInstructions.contains("Personal dictionary"))
+
+        let dictInstructions = AppleFoundationRefinementProvider.buildInstructions(customTerms: ["OpenPlaud", "Earlybird"])
+        XCTAssertTrue(dictInstructions.contains("Personal dictionary"))
+        XCTAssertTrue(dictInstructions.contains("OpenPlaud, Earlybird"))
+
+        let baseURL = tempDir.appendingPathComponent("dict_settings_test")
+        let core = try OpenPlaudCoreService(
+            baseURL: baseURL,
+            userDefaults: userDefaults,
+            keychain: keychain
+        )
+
+        XCTAssertEqual(core.personalDictionary, "")
+        XCTAssertTrue(core.personalDictionaryTerms.isEmpty)
+
+        let updated = try await core.updateSettings(["personal_dictionary": rawInput])
+        XCTAssertEqual(updated["personal_dictionary"] as? String, "OpenPlaud\nEarlybird\nCoreML\nSwiftUI")
+        XCTAssertEqual(core.personalDictionaryTerms, ["OpenPlaud", "Earlybird", "CoreML", "SwiftUI"])
+
+        let reloaded = try OpenPlaudCoreService(
+            baseURL: baseURL,
+            userDefaults: userDefaults,
+            keychain: keychain
+        )
+        XCTAssertEqual(reloaded.personalDictionary, "OpenPlaud\nEarlybird\nCoreML\nSwiftUI")
+        XCTAssertEqual(reloaded.personalDictionaryTerms, ["OpenPlaud", "Earlybird", "CoreML", "SwiftUI"])
+
+        let cleared = try await reloaded.updateSettings(["personal_dictionary": ""])
+        XCTAssertEqual(cleared["personal_dictionary"] as? String, "")
+        XCTAssertTrue(reloaded.personalDictionaryTerms.isEmpty)
     }
 }

@@ -179,6 +179,9 @@ export const httpApi = {
     ) {
       payload.hybrid_uncertainty_routing = updates.hybrid_uncertainty_routing;
     }
+    if (Object.prototype.hasOwnProperty.call(updates, "personal_dictionary")) {
+      payload.personal_dictionary = updates.personal_dictionary;
+    }
     if (Object.prototype.hasOwnProperty.call(updates, "local_llm_base_url")) {
       payload.local_llm_base_url = updates.local_llm_base_url;
     }
@@ -393,7 +396,9 @@ export const httpApi = {
     return { shared: false };
   },
 
-  async downloadSpeechModel(): Promise<AppleSpeechStatus> {
+  async downloadSpeechModel(
+    _engine?: "apple_speech" | "apple_dictation",
+  ): Promise<AppleSpeechStatus> {
     throw new Error("Only available on iOS.");
   },
 

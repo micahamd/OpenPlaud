@@ -20,6 +20,50 @@ enum OpenPlaudConstants {
     static let previewLength: Int = 200
 }
 
+enum PersonalDictionaryParser {
+    static let maxTerms = 100
+    static let maxTermLength = 80
+
+    static func parse(_ raw: String?) -> [String] {
+        guard let raw = raw, !raw.isEmpty else {
+            return []
+        }
+
+        let parts = raw.split(whereSeparator: { $0 == "\r" || $0 == "\n" || $0 == "," })
+        var seen = Set<String>()
+        var result: [String] = []
+        result.reserveCapacity(min(parts.count, maxTerms))
+
+        for part in parts {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            let strippedScalars = trimmed.unicodeScalars.filter {
+                $0.properties.generalCategory != .control
+            }
+            let cleaned = String(String.UnicodeScalarView(strippedScalars))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty, cleaned.count <= maxTermLength else {
+                continue
+            }
+
+            let dedupeKey = cleaned.lowercased()
+            guard !seen.contains(dedupeKey) else {
+                continue
+            }
+            seen.insert(dedupeKey)
+            result.append(cleaned)
+            if result.count >= maxTerms {
+                break
+            }
+        }
+
+        return result
+    }
+
+    static func serialize(_ terms: [String]) -> String {
+        parse(terms.joined(separator: "\n")).joined(separator: "\n")
+    }
+}
+
 enum OpenPlaudError: LocalizedError {
     case notFound(String)
     case invalidArgument(String)

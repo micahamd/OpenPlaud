@@ -108,7 +108,8 @@ enum HybridASRCoordinator {
         wavURL: URL,
         tmpDir: URL,
         speechService: SpeechService,
-        threshold: Double = 0.70
+        threshold: Double = 0.70,
+        customTerms: [String] = []
     ) async -> [SegmentResultItem] {
         let spans = extractUncertainSpans(segments: segments, threshold: threshold)
         guard !spans.isEmpty else { return segments }
@@ -158,6 +159,7 @@ enum HybridASRCoordinator {
                     secondarySegments = try await speechService.transcribeFile(
                         wavURL: sliceURL,
                         durationMs: wavInfo.durationMs,
+                        customTerms: customTerms,
                         progressCb: nil
                     )
                 } catch {

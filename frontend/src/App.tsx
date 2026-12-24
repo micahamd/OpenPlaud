@@ -1403,11 +1403,15 @@ function App() {
         await refreshList();
         showToast(
           `Re-transcribing with ${
-            targetEngine === "apple_speech"
-              ? "On-Device"
-              : targetEngine === "earlybird"
-                ? "Local"
-                : "Google"
+            targetEngine === "apple_dictation"
+              ? "Apple Dictation"
+              : targetEngine === "apple_speech"
+                ? "SpeechAnalyzer"
+                : targetEngine === "earlybird"
+                  ? isIos
+                    ? "Earlybird-29M"
+                    : "Local"
+                  : "Google"
           }...`,
           "info",
         );
@@ -1426,6 +1430,7 @@ function App() {
     [
       applySelectedDetail,
       cancelPreview,
+      isIos,
       openRecordingWs,
       refreshList,
       selectedRecording,
@@ -1916,27 +1921,73 @@ function App() {
                       }}
                     >
                       {isIos ? (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="btn btn-ghost btn-sm"
-                          style={{ justifyContent: "flex-start", width: "100%" }}
-                          title={
-                            !selectedRecording.has_audio
-                              ? "Audio discarded; cannot re-transcribe"
-                              : undefined
-                          }
-                          disabled={
-                            !selectedRecording.has_audio ||
-                            selectedRecording.status === "recording" ||
-                            selectedRecording.status === "transcribing"
-                          }
-                          onClick={() => {
-                            void handleRetranscribe("apple_speech");
-                          }}
-                        >
-                          Re-transcribe On-Device
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="btn btn-ghost btn-sm"
+                            style={{ justifyContent: "flex-start", width: "100%" }}
+                            title={
+                              !selectedRecording.has_audio
+                                ? "Audio discarded; cannot re-transcribe"
+                                : undefined
+                            }
+                            disabled={
+                              !selectedRecording.has_audio ||
+                              selectedRecording.status === "recording" ||
+                              selectedRecording.status === "transcribing"
+                            }
+                            onClick={() => {
+                              void handleRetranscribe("apple_speech");
+                            }}
+                          >
+                            Re-transcribe (SpeechAnalyzer)
+                          </button>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="btn btn-ghost btn-sm"
+                            style={{ justifyContent: "flex-start", width: "100%" }}
+                            title={
+                              !selectedRecording.has_audio
+                                ? "Audio discarded; cannot re-transcribe"
+                                : undefined
+                            }
+                            disabled={
+                              !selectedRecording.has_audio ||
+                              selectedRecording.status === "recording" ||
+                              selectedRecording.status === "transcribing"
+                            }
+                            onClick={() => {
+                              void handleRetranscribe("apple_dictation");
+                            }}
+                          >
+                            Re-transcribe (Apple Dictation)
+                          </button>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="btn btn-ghost btn-sm"
+                            style={{ justifyContent: "flex-start", width: "100%" }}
+                            title={
+                              !selectedRecording.has_audio
+                                ? "Audio discarded; cannot re-transcribe"
+                                : undefined
+                            }
+                            disabled={
+                              !selectedRecording.has_audio ||
+                              selectedRecording.status === "recording" ||
+                              selectedRecording.status === "transcribing"
+                            }
+                            onClick={() => {
+                              void handleRetranscribe("earlybird");
+                            }}
+                          >
+                            Re-transcribe (Earlybird-29M)
+                          </button>
+                        </>
                       ) : (
                         <>
                           <button

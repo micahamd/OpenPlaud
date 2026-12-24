@@ -34,7 +34,12 @@ class DeterministicStubRefinementProvider(RefinementProvider):
     model_name = "deterministic_stub_v1"
     prompt_version = "stub_v1"
 
-    def refine(self, segments: list[SegmentInput]) -> RefinementResult:
+    def refine(
+        self,
+        segments: list[SegmentInput],
+        personal_dictionary: list[str] | None = None,
+    ) -> RefinementResult:
+        del personal_dictionary
         segment_map: dict[str, str] = {}
         non_empty_parts: list[str] = []
 

@@ -122,6 +122,8 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
             "auto_chunk_seconds",
             "rolling_buffer_enabled",
             "hybrid_uncertainty_routing",
+            "use_bluetooth_mic",
+            "personal_dictionary",
             "local_llm_base_url",
             "local_llm_model",
             "smtp_host",
@@ -171,9 +173,10 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func downloadSpeechModel(_ call: CAPPluginCall) {
         guard let core = requireCore(call) else { return }
+        let engine = call.getString("engine")
         Task {
             do {
-                let status = try await core.downloadSpeechModel()
+                let status = try await core.downloadSpeechModel(engine: engine)
                 call.resolve(status.toDictionary())
             } catch {
                 call.reject(error.localizedDescription)

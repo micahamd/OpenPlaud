@@ -35,8 +35,13 @@ class GoogleAgyRefinementProvider(RefinementProvider):
         self.batch_size = max(1, int(batch_size))
         self.timeout_s = int(timeout_s)
 
-    def _refine_batch(self, agy_path: str, batch: list[SegmentInput]) -> dict[str, str]:
-        prompt = build_cleanup_prompt(batch)
+    def _refine_batch(
+        self,
+        agy_path: str,
+        batch: list[SegmentInput],
+        personal_dictionary: list[str] | None = None,
+    ) -> dict[str, str]:
+        prompt = build_cleanup_prompt(batch, personal_dictionary=personal_dictionary)
         with tempfile.TemporaryDirectory(prefix="openplaud_agy_refine_") as tmpdir:
             temp_dir = Path(tmpdir)
             schema_path = temp_dir / "schema.json"
@@ -102,7 +107,11 @@ class GoogleAgyRefinementProvider(RefinementProvider):
             resolved[seg.id] = cleaned if cleaned else seg.text
         return resolved
 
-    def refine(self, segments: list[SegmentInput]) -> RefinementResult:
+    def refine(
+        self,
+        segments: list[SegmentInput],
+        personal_dictionary: list[str] | None = None,
+    ) -> RefinementResult:
         if not segments:
             return RefinementResult(
                 provider=self.provider,
@@ -121,7 +130,13 @@ class GoogleAgyRefinementProvider(RefinementProvider):
         segment_map: dict[str, str] = {}
         for start in range(0, len(segments), self.batch_size):
             batch = segments[start : start + self.batch_size]
-            segment_map.update(self._refine_batch(agy_path, batch))
+            segment_map.update(
+                self._refine_batch(
+                    agy_path,
+                    batch,
+                    personal_dictionary=personal_dictionary,
+                )
+            )
 
         full_text = "\n\n".join(
             cleaned

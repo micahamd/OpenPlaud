@@ -44,7 +44,12 @@ from backend.app.refinement.local_llm_provider import (
     LocalLlmRefinementProvider,
     list_ollama_models,
 )
-from backend.app.refinement.prompts import POLISH_PROMPT_SUMMARY, PROMPT_VERSION
+from backend.app.refinement.prompts import (
+    POLISH_PROMPT_SUMMARY,
+    PROMPT_VERSION,
+    parse_personal_dictionary,
+    serialize_personal_dictionary,
+)
 from backend.app.refinement.stub_provider import DeterministicStubRefinementProvider
 
 
@@ -213,6 +218,7 @@ class OpenPlaudService:
             "smtp_from_email": self.settings.smtp_from_email,
             "smtp_use_tls": self.settings.smtp_use_tls,
             "default_email_to": self.settings.default_email_to,
+            "personal_dictionary": self.settings.personal_dictionary,
             "smtp_password_configured": self.settings.smtp_password_configured,
             "smtp_configured": self.settings.smtp_configured,
             "agy_executable": self.settings.agy_executable,
@@ -224,6 +230,11 @@ class OpenPlaudService:
         }
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        if "personal_dictionary" in updates:
+            updates = dict(updates)
+            updates["personal_dictionary"] = serialize_personal_dictionary(
+                updates["personal_dictionary"]
+            )
         self.settings.save_persisted_settings(updates)
         if "agy_model" in updates:
             self.google_engine.model = self.settings.agy_model
@@ -834,7 +845,12 @@ class OpenPlaudService:
             SegmentInput(id=s["id"], text=active_map.get(s["id"], s["raw_text"]))
             for s in segments
         ]
-        result = refiner.refine(current_inputs)
+        result = refiner.refine(
+            current_inputs,
+            personal_dictionary=parse_personal_dictionary(
+                self.settings.personal_dictionary
+            ),
+        )
         retention_score, flagged_ids = compute_retention_score(raw_inputs, result.segment_map)
 
         self.repo.create_revision_atomic(

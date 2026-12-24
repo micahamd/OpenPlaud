@@ -82,5 +82,7 @@ export function engineLabel(engine: AsrEngine): string {
       return "Google";
     case "apple_speech":
       return "On-Device";
+    case "apple_dictation":
+      return "Dictation";
   }
 }

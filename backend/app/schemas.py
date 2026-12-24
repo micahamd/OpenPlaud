@@ -28,6 +28,7 @@ class SettingsUpdateRequest(BaseModel):
     smtp_from_email: str | None = None
     smtp_use_tls: bool | None = None
     default_email_to: str | None = None
+    personal_dictionary: str | None = None
 
 
 class StartRecordingRequest(BaseModel):
@@ -102,6 +103,7 @@ class SettingsResponse(BaseModel):
     smtp_from_email: str | None = None
     smtp_use_tls: bool
     default_email_to: str | None = None
+    personal_dictionary: str = ""
     smtp_password_configured: bool
     smtp_configured: bool
     agy_executable: str | None = None

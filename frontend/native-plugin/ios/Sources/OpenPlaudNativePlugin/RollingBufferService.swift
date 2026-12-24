@@ -162,13 +162,13 @@ final class RollingBufferService {
         stop()
     }
 
-    func start() throws {
+    func start(useBluetoothMic: Bool = false) throws {
         let alreadyArmed = withLock { _isArmed }
         if alreadyArmed {
             return
         }
 
-        try configureAudioSession()
+        try configureAudioSession(useBluetoothMic: useBluetoothMic)
 
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
@@ -192,6 +192,7 @@ final class RollingBufferService {
             deactivateAudioSession()
             throw OpenPlaudError.ioError("Failed to create AVAudioConverter for rolling buffer.")
         }
+        converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
 
         withLock {
             self.engine = engine
@@ -277,14 +278,10 @@ final class RollingBufferService {
         ringBuffer.append(ptr: channelData[0], count: Int(converted.frameLength))
     }
 
-    private func configureAudioSession() throws {
+    private func configureAudioSession(useBluetoothMic: Bool) throws {
         #if os(iOS)
-        let session = AVAudioSession.sharedInstance()
-        let options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers]
         do {
-            try session.setCategory(.playAndRecord, mode: .spokenAudio, options: options)
-            try session.setPreferredSampleRate(Double(ringBuffer.sampleRate))
-            try session.setActive(true, options: [])
+            try AudioRecorderService.applyCaptureAudioSession(useBluetoothMic: useBluetoothMic)
             withLock {
                 sessionConfigured = true
             }

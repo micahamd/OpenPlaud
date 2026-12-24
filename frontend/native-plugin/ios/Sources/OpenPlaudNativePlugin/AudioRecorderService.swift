@@ -19,6 +19,7 @@ final class AudioRecorderService {
     private let onChunkCompleted: ChunkCompletedCallback?
     private let onForegroundSync: ForegroundSyncCallback?
     private let onWriteError: WriteErrorCallback?
+    private let useBluetoothMic: Bool
 
     private let lock = NSLock()
     private let finalizeQueue = DispatchQueue(label: "com.micahamd.openplaud.recorder.finalize")
@@ -97,7 +98,8 @@ final class AudioRecorderService {
         nextChunkURLProvider: (() -> URL)? = nil,
         onChunkCompleted: ChunkCompletedCallback? = nil,
         onForegroundSync: ForegroundSyncCallback? = nil,
-        onWriteError: WriteErrorCallback? = nil
+        onWriteError: WriteErrorCallback? = nil,
+        useBluetoothMic: Bool = false
     ) {
         self.outputURL = outputURL
         self.currentOutputURL = outputURL
@@ -108,6 +110,7 @@ final class AudioRecorderService {
         self.onChunkCompleted = onChunkCompleted
         self.onForegroundSync = onForegroundSync
         self.onWriteError = onWriteError
+        self.useBluetoothMic = useBluetoothMic
     }
 
     deinit {
@@ -220,6 +223,7 @@ final class AudioRecorderService {
             deactivateAudioSession()
             throw OpenPlaudError.ioError("Failed to create AVAudioConverter for microphone capture.")
         }
+        converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
 
         let handle: FileHandle
         do {
@@ -804,6 +808,7 @@ final class AudioRecorderService {
             onWriteError?(msg)
             return
         }
+        newConverter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
 
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             self?.handleInputBuffer(buffer)
@@ -839,14 +844,53 @@ final class AudioRecorderService {
 
     // MARK: - Audio Session
 
+    #if os(iOS)
+    struct ResolvedAudioSessionConfig: Equatable {
+        let mode: AVAudioSession.Mode
+        let options: AVAudioSession.CategoryOptions
+        let preferBuiltInMic: Bool
+    }
+
+    static func resolvedAudioSessionConfig(useBluetoothMic: Bool) -> ResolvedAudioSessionConfig {
+        if useBluetoothMic {
+            var options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers]
+            if #available(iOS 26.0, *) {
+                options.insert(.bluetoothHighQualityRecording)
+            }
+            return ResolvedAudioSessionConfig(
+                mode: .default,
+                options: options,
+                preferBuiltInMic: false
+            )
+        }
+        return ResolvedAudioSessionConfig(
+            mode: .measurement,
+            options: [.defaultToSpeaker, .mixWithOthers],
+            preferBuiltInMic: true
+        )
+    }
+
+    static func applyCaptureAudioSession(useBluetoothMic: Bool) throws {
+        let config = resolvedAudioSessionConfig(useBluetoothMic: useBluetoothMic)
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: config.mode, options: config.options)
+        try? session.setPrefersNoInterruptionsFromSystemAlerts(true)
+        try? session.setPreferredSampleRate(48000.0)
+        try session.setActive(true, options: [])
+        if config.preferBuiltInMic {
+            if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                try? session.setPreferredInput(builtInMic)
+            }
+        } else {
+            try? session.setPreferredInput(nil)
+        }
+    }
+    #endif
+
     private func configureAudioSessionForRecording() throws {
         #if os(iOS)
-        let session = AVAudioSession.sharedInstance()
-        let options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers]
         do {
-            try session.setCategory(.playAndRecord, mode: .spokenAudio, options: options)
-            try session.setPreferredSampleRate(Double(OpenPlaudConstants.sampleRate))
-            try session.setActive(true, options: [])
+            try Self.applyCaptureAudioSession(useBluetoothMic: useBluetoothMic)
             withLock {
                 sessionConfigured = true
             }
@@ -900,6 +944,7 @@ final class AudioRecorderService {
         guard let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
             throw OpenPlaudError.ioError("Failed to create AVAudioConverter for imported audio.")
         }
+        converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
 
         let inputChunkCapacity: AVAudioFrameCount = 8192
         let outputRatio = targetFormat.sampleRate / max(1.0, inputFormat.sampleRate)

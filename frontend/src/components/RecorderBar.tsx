@@ -35,6 +35,11 @@ const IOS_DEFAULT_ENGINE_OPTIONS: RecorderEngineOption[] = [
     title: "Apple SpeechAnalyzer (On-Device Offline)",
   },
   {
+    value: "apple_dictation",
+    label: "Dictation",
+    title: "Apple Dictation (On-Device Offline)",
+  },
+  {
     value: "earlybird",
     label: "Earlybird",
     title: "Earlybird-29M (On-Device Offline)",
@@ -232,25 +237,41 @@ export function RecorderBar({
         </div>
 
         <div className="recorder-dock-right">
-          <div
-            className="segmented recorder-engine-seg"
-            role="group"
-            aria-label="Transcription engine"
-          >
-            {options.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                className={engine === opt.value ? "active" : ""}
-                aria-pressed={engine === opt.value}
-                disabled={isBusy}
-                onClick={() => onEngineChange(opt.value)}
-                title={opt.title}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          {isIos ? (
+            <select
+              className="select-input recorder-engine-select"
+              aria-label="Transcription engine"
+              value={engine}
+              disabled={isBusy}
+              onChange={(e) => onEngineChange(e.target.value as AsrEngine)}
+            >
+              {options.map((opt) => (
+                <option key={opt.value} value={opt.value} title={opt.title}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <div
+              className="segmented recorder-engine-seg"
+              role="group"
+              aria-label="Transcription engine"
+            >
+              {options.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={engine === opt.value ? "active" : ""}
+                  aria-pressed={engine === opt.value}
+                  disabled={isBusy}
+                  onClick={() => onEngineChange(opt.value)}
+                  title={opt.title}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>

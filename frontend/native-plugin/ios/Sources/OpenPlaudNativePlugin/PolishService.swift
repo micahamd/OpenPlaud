@@ -7,7 +7,13 @@ protocol RefinementProviderProtocol {
     var providerName: String { get }
     var modelName: String { get }
     var promptVersion: String { get }
-    func refine(segments: [SegmentInputItem]) async throws -> RefinementResultItem
+    func refine(segments: [SegmentInputItem], customTerms: [String]) async throws -> RefinementResultItem
+}
+
+extension RefinementProviderProtocol {
+    func refine(segments: [SegmentInputItem]) async throws -> RefinementResultItem {
+        try await refine(segments: segments, customTerms: [])
+    }
 }
 
 enum RetentionGuardrail {
@@ -123,7 +129,7 @@ final class StubRefinementProvider: RefinementProviderProtocol {
     private static let iContractionRegex = try! NSRegularExpression(pattern: #"\bi('(m|ve|ll|d))\b"#)
     private static let standaloneIRegex = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9_'’])i(?![A-Za-z0-9_'’])"#)
 
-    func refine(segments: [SegmentInputItem]) async throws -> RefinementResultItem {
+    func refine(segments: [SegmentInputItem], customTerms: [String]) async throws -> RefinementResultItem {
         var segmentMap: [String: String] = [:]
         var nonEmptyParts: [String] = []
 
@@ -316,7 +322,17 @@ final class AppleFoundationRefinementProvider: RefinementProviderProtocol {
         )
     }
 
-    func refine(segments: [SegmentInputItem]) async throws -> RefinementResultItem {
+    static func buildInstructions(customTerms: [String]) -> String {
+        var instructions = OpenPlaudConstants.polishPromptSummary
+            + "\nDo not omit facts, names, numbers, or meaning. Return only the cleaned paragraph."
+        if !customTerms.isEmpty {
+            instructions += "\nPersonal dictionary (prefer these exact spellings for matching names, terms, or acronyms when clearly intended in context): "
+                + customTerms.joined(separator: ", ")
+        }
+        return instructions
+    }
+
+    func refine(segments: [SegmentInputItem], customTerms: [String]) async throws -> RefinementResultItem {
         let status = Self.availabilityStatus()
         guard status.available else {
             throw OpenPlaudError.refinementError(status.reason)
@@ -324,8 +340,7 @@ final class AppleFoundationRefinementProvider: RefinementProviderProtocol {
 
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
-            let instructions = OpenPlaudConstants.polishPromptSummary
-                + "\nDo not omit facts, names, numbers, or meaning. Return only the cleaned paragraph."
+            let instructions = Self.buildInstructions(customTerms: customTerms)
 
             var segmentMap: [String: String] = [:]
             var nonEmptyParts: [String] = []

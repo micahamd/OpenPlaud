@@ -6,6 +6,11 @@ import Speech
 final class SpeechService {
     private static let defaultLocaleIdentifier = "en-US"
 
+    enum AppleSpeechMode: String {
+        case speechTranscriber = "apple_speech"
+        case dictationTranscriber = "apple_dictation"
+    }
+
     // MARK: - Permissions
 
     static func requestSpeechAndMicAuthorization() async -> (mic: Bool, speech: Bool) {
@@ -40,98 +45,156 @@ final class SpeechService {
 
     // MARK: - Asset Status & Download
 
-    static func checkAssetStatus() async -> AppleSpeechStatus {
+    static func checkAssetStatus(mode: AppleSpeechMode = .speechTranscriber) async -> AppleSpeechStatus {
         let targetLocale = Locale(identifier: defaultLocaleIdentifier)
         if #available(iOS 26.0, *) {
-            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: targetLocale) else {
-                return AppleSpeechStatus(
-                    available: false,
-                    installed: false,
-                    locale: defaultLocaleIdentifier,
-                    message: "Apple SpeechAnalyzer does not support \(defaultLocaleIdentifier) on this device."
+            let status: AssetInventory.Status
+            let resolvedLocale: String
+            let label: String
+
+            switch mode {
+            case .speechTranscriber:
+                guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: targetLocale) else {
+                    return AppleSpeechStatus(
+                        available: false,
+                        installed: false,
+                        locale: defaultLocaleIdentifier,
+                        message: "Apple SpeechAnalyzer does not support \(defaultLocaleIdentifier) on this device."
+                    )
+                }
+                let preset = SpeechTranscriber.Preset.transcription
+                let transcriber = SpeechTranscriber(
+                    locale: locale,
+                    transcriptionOptions: preset.transcriptionOptions,
+                    reportingOptions: preset.reportingOptions,
+                    attributeOptions: preset.attributeOptions.union([.audioTimeRange])
                 )
+                status = await AssetInventory.status(forModules: [transcriber])
+                resolvedLocale = locale.identifier
+                label = "Apple Speech"
+            case .dictationTranscriber:
+                guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: targetLocale) else {
+                    return AppleSpeechStatus(
+                        available: false,
+                        installed: false,
+                        locale: defaultLocaleIdentifier,
+                        message: "Apple Dictation does not support \(defaultLocaleIdentifier) on this device."
+                    )
+                }
+                let preset = DictationTranscriber.Preset.timeIndexedLongDictation
+                let transcriber = DictationTranscriber(
+                    locale: locale,
+                    contentHints: preset.contentHints,
+                    transcriptionOptions: preset.transcriptionOptions,
+                    reportingOptions: preset.reportingOptions,
+                    attributeOptions: preset.attributeOptions.union([.audioTimeRange])
+                )
+                status = await AssetInventory.status(forModules: [transcriber])
+                resolvedLocale = locale.identifier
+                label = "Apple Dictation"
             }
-            let transcriber = SpeechTranscriber(
-                locale: locale,
-                transcriptionOptions: [],
-                reportingOptions: [.volatileResults],
-                attributeOptions: [.audioTimeRange]
-            )
-            let status = await AssetInventory.status(forModules: [transcriber])
+
             switch status {
             case .installed:
                 return AppleSpeechStatus(
                     available: true,
                     installed: true,
-                    locale: locale.identifier,
-                    message: "On-device Apple Speech model is installed and ready."
+                    locale: resolvedLocale,
+                    message: "On-device \(label) model is installed and ready."
                 )
             case .downloading:
                 return AppleSpeechStatus(
                     available: true,
                     installed: false,
-                    locale: locale.identifier,
-                    message: "On-device Apple Speech model is currently downloading."
+                    locale: resolvedLocale,
+                    message: "On-device \(label) model is currently downloading."
                 )
             case .supported:
                 return AppleSpeechStatus(
                     available: true,
                     installed: false,
-                    locale: locale.identifier,
-                    message: "On-device Apple Speech model is available for download."
+                    locale: resolvedLocale,
+                    message: "On-device \(label) model is available for download."
                 )
             case .unsupported:
                 return AppleSpeechStatus(
                     available: false,
                     installed: false,
-                    locale: locale.identifier,
-                    message: "On-device Apple Speech model is not supported on this device."
+                    locale: resolvedLocale,
+                    message: "On-device \(label) model is not supported on this device."
                 )
             @unknown default:
                 return AppleSpeechStatus(
                     available: false,
                     installed: false,
-                    locale: locale.identifier,
-                    message: "On-device Apple Speech model status is unknown."
+                    locale: resolvedLocale,
+                    message: "On-device \(label) model status is unknown."
                 )
             }
         } else {
             let recognizer = SFSpeechRecognizer(locale: targetLocale)
             let supportsOnDevice = recognizer?.supportsOnDeviceRecognition ?? false
+            let fallbackMessage = mode == .dictationTranscriber
+                ? "Requires iOS 26 or later for Apple Dictation."
+                : "Requires iOS 26 or later for Apple SpeechAnalyzer."
             return AppleSpeechStatus(
                 available: supportsOnDevice,
                 installed: supportsOnDevice,
                 locale: defaultLocaleIdentifier,
                 message: supportsOnDevice
                     ? "Legacy on-device speech recognition available (iOS 15-25)."
-                    : "Requires iOS 26 or later for Apple SpeechAnalyzer."
+                    : fallbackMessage
             )
         }
     }
 
-    static func ensureAssetsInstalled() async throws -> AppleSpeechStatus {
+    static func ensureAssetsInstalled(mode: AppleSpeechMode = .speechTranscriber) async throws -> AppleSpeechStatus {
         let targetLocale = Locale(identifier: defaultLocaleIdentifier)
         if #available(iOS 26.0, *) {
-            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: targetLocale) else {
-                return AppleSpeechStatus(
-                    available: false,
-                    installed: false,
-                    locale: defaultLocaleIdentifier,
-                    message: "Apple SpeechAnalyzer does not support \(defaultLocaleIdentifier) on this device."
+            switch mode {
+            case .speechTranscriber:
+                guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: targetLocale) else {
+                    return AppleSpeechStatus(
+                        available: false,
+                        installed: false,
+                        locale: defaultLocaleIdentifier,
+                        message: "Apple SpeechAnalyzer does not support \(defaultLocaleIdentifier) on this device."
+                    )
+                }
+                let preset = SpeechTranscriber.Preset.transcription
+                let transcriber = SpeechTranscriber(
+                    locale: locale,
+                    transcriptionOptions: preset.transcriptionOptions,
+                    reportingOptions: preset.reportingOptions,
+                    attributeOptions: preset.attributeOptions.union([.audioTimeRange])
                 )
+                if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                    try await request.downloadAndInstall()
+                }
+            case .dictationTranscriber:
+                guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: targetLocale) else {
+                    return AppleSpeechStatus(
+                        available: false,
+                        installed: false,
+                        locale: defaultLocaleIdentifier,
+                        message: "Apple Dictation does not support \(defaultLocaleIdentifier) on this device."
+                    )
+                }
+                let preset = DictationTranscriber.Preset.timeIndexedLongDictation
+                let transcriber = DictationTranscriber(
+                    locale: locale,
+                    contentHints: preset.contentHints,
+                    transcriptionOptions: preset.transcriptionOptions,
+                    reportingOptions: preset.reportingOptions,
+                    attributeOptions: preset.attributeOptions.union([.audioTimeRange])
+                )
+                if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                    try await request.downloadAndInstall()
+                }
             }
-            let transcriber = SpeechTranscriber(
-                locale: locale,
-                transcriptionOptions: [],
-                reportingOptions: [.volatileResults],
-                attributeOptions: [.audioTimeRange]
-            )
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                try await request.downloadAndInstall()
-            }
-            return await checkAssetStatus()
+            return await checkAssetStatus(mode: mode)
         } else {
-            return await checkAssetStatus()
+            return await checkAssetStatus(mode: mode)
         }
     }
 
@@ -140,6 +203,8 @@ final class SpeechService {
     func transcribeFile(
         wavURL: URL,
         durationMs: Int,
+        mode: AppleSpeechMode = .speechTranscriber,
+        customTerms: [String] = [],
         progressCb: ((Int, Int, SegmentResultItem) -> Void)? = nil
     ) async throws -> [SegmentResultItem] {
         guard FileManager.default.fileExists(atPath: wavURL.path) else {
@@ -151,6 +216,8 @@ final class SpeechService {
             return try await transcribeFileModern(
                 wavURL: wavURL,
                 durationMs: clampedDurationMs,
+                mode: mode,
+                customTerms: customTerms,
                 progressCb: progressCb
             )
         } else {
@@ -163,31 +230,130 @@ final class SpeechService {
     }
 
     @available(iOS 26.0, *)
+    private static func extractWords(
+        fromText text: AttributedString,
+        range: CMTimeRange,
+        durationMs: Int,
+        lastWordEndMs: inout Int,
+        collectedWords: inout [WordResultItem]
+    ) {
+        let plainText = String(text.characters)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if plainText.isEmpty { return }
+
+        let fallbackRange = Self.cmTimeRangeToMs(range, durationMs: durationMs)
+        var extractedAnyRunWord = false
+        var prevEndedWithWhitespace = true
+
+        for run in text.runs {
+            let runText = String(text[run.range].characters)
+            if runText.isEmpty { continue }
+
+            let startsWithWhitespace = runText.first?.isWhitespace ?? false
+            let endsWithWhitespace = runText.last?.isWhitespace ?? false
+            var tokens = runText
+                .split(whereSeparator: { $0.isWhitespace })
+                .map { String($0) }
+                .filter { !$0.isEmpty }
+            if tokens.isEmpty {
+                prevEndedWithWhitespace = endsWithWhitespace
+                continue
+            }
+
+            extractedAnyRunWord = true
+            let runTimeMs = run.audioTimeRange.flatMap { Self.cmTimeRangeToMs($0, durationMs: durationMs) }
+            let bounds = runTimeMs ?? fallbackRange ?? (lastWordEndMs, max(lastWordEndMs, durationMs))
+            let startMs = max(0, min(durationMs, bounds.startMs))
+            let endMs = max(startMs, min(durationMs, bounds.endMs))
+            let spanMs = max(0, endMs - startMs)
+            let totalTokens = tokens.count
+            var tokenStartOffset = 0
+
+            if !startsWithWhitespace && !prevEndedWithWhitespace && !collectedWords.isEmpty {
+                let leadingChunk = tokens.removeFirst()
+                let lastIdx = collectedWords.count - 1
+                collectedWords[lastIdx].word += leadingChunk
+                let gluedEndMs = tokens.isEmpty
+                    ? endMs
+                    : min(durationMs, startMs + Int((Double(spanMs) / Double(totalTokens)).rounded()))
+                let clampedGluedEnd = max(
+                    collectedWords[lastIdx].startMs,
+                    max(collectedWords[lastIdx].endMs, min(durationMs, gluedEndMs))
+                )
+                collectedWords[lastIdx].endMs = clampedGluedEnd
+                lastWordEndMs = max(lastWordEndMs, clampedGluedEnd)
+                tokenStartOffset = 1
+            }
+
+            let timingSource: String
+            if totalTokens == 1 && runTimeMs != nil {
+                timingSource = "earlybird_stream"
+            } else {
+                timingSource = "vad_interpolated"
+            }
+
+            for (offsetIdx, token) in tokens.enumerated() {
+                let idx = tokenStartOffset + offsetIdx
+                let wStart = startMs + Int((Double(spanMs) * Double(idx) / Double(totalTokens)).rounded())
+                let wEnd = max(
+                    wStart,
+                    startMs + Int((Double(spanMs) * Double(idx + 1) / Double(totalTokens)).rounded())
+                )
+                let clampedStart = max(0, min(durationMs, wStart))
+                let clampedEnd = max(clampedStart, min(durationMs, wEnd))
+                collectedWords.append(
+                    WordResultItem(
+                        word: token,
+                        startMs: clampedStart,
+                        endMs: clampedEnd,
+                        confidence: 1.0,
+                        timingSource: timingSource
+                    )
+                )
+                lastWordEndMs = max(lastWordEndMs, clampedEnd)
+            }
+
+            prevEndedWithWhitespace = endsWithWhitespace
+        }
+
+        if !extractedAnyRunWord {
+            let tokens = plainText
+                .split(whereSeparator: { $0.isWhitespace })
+                .map { String($0) }
+                .filter { !$0.isEmpty }
+            let bounds = fallbackRange ?? (lastWordEndMs, max(lastWordEndMs, durationMs))
+            let startMs = max(0, min(durationMs, bounds.startMs))
+            let endMs = max(startMs, min(durationMs, bounds.endMs))
+            let spanMs = max(0, endMs - startMs)
+            for (idx, token) in tokens.enumerated() {
+                let wStart = startMs + Int((Double(spanMs) * Double(idx) / Double(tokens.count)).rounded())
+                let wEnd = max(
+                    wStart,
+                    startMs + Int((Double(spanMs) * Double(idx + 1) / Double(tokens.count)).rounded())
+                )
+                collectedWords.append(
+                    WordResultItem(
+                        word: token,
+                        startMs: min(durationMs, wStart),
+                        endMs: min(durationMs, wEnd),
+                        confidence: 1.0,
+                        timingSource: "vad_interpolated"
+                    )
+                )
+                lastWordEndMs = max(lastWordEndMs, min(durationMs, wEnd))
+            }
+        }
+    }
+
+    @available(iOS 26.0, *)
     private func transcribeFileModern(
         wavURL: URL,
         durationMs: Int,
+        mode: AppleSpeechMode,
+        customTerms: [String],
         progressCb: ((Int, Int, SegmentResultItem) -> Void)?
     ) async throws -> [SegmentResultItem] {
         let targetLocale = Locale(identifier: Self.defaultLocaleIdentifier)
-        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: targetLocale) else {
-            throw OpenPlaudError.speechError("Apple SpeechAnalyzer does not support \(Self.defaultLocaleIdentifier).")
-        }
-
-        let transcriber = SpeechTranscriber(
-            locale: locale,
-            transcriptionOptions: [],
-            reportingOptions: [],
-            attributeOptions: [.audioTimeRange]
-        )
-
-        let assetStatus = await AssetInventory.status(forModules: [transcriber])
-        if assetStatus != .installed {
-            let installedStatus = try await Self.ensureAssetsInstalled()
-            guard installedStatus.installed else {
-                throw OpenPlaudError.speechError(installedStatus.message)
-            }
-        }
-
         let audioFile: AVAudioFile
         do {
             audioFile = try AVAudioFile(forReading: wavURL)
@@ -195,121 +361,92 @@ final class SpeechService {
             throw OpenPlaudError.speechError("Failed to open WAV file for SpeechAnalyzer: \(error.localizedDescription)")
         }
 
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
-        let consumerTask = Task<[WordResultItem], Error> {
-            var collectedWords: [WordResultItem] = []
-            var lastWordEndMs = 0
+        let analyzer: SpeechAnalyzer
+        let consumerTask: Task<[WordResultItem], Error>
 
-            for try await result in transcriber.results {
-                guard result.isFinal else { continue }
-                let plainText = String(result.text.characters)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if plainText.isEmpty { continue }
+        switch mode {
+        case .speechTranscriber:
+            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: targetLocale) else {
+                throw OpenPlaudError.speechError("Apple SpeechAnalyzer does not support \(Self.defaultLocaleIdentifier).")
+            }
 
-                let fallbackRange = Self.cmTimeRangeToMs(result.range, durationMs: durationMs)
-                var extractedAnyRunWord = false
-                var prevEndedWithWhitespace = true
+            let preset = SpeechTranscriber.Preset.transcription
+            let transcriber = SpeechTranscriber(
+                locale: locale,
+                transcriptionOptions: preset.transcriptionOptions,
+                reportingOptions: [],
+                attributeOptions: preset.attributeOptions.union([.audioTimeRange])
+            )
 
-                for run in result.text.runs {
-                    let runText = String(result.text[run.range].characters)
-                    if runText.isEmpty { continue }
-
-                    let startsWithWhitespace = runText.first?.isWhitespace ?? false
-                    let endsWithWhitespace = runText.last?.isWhitespace ?? false
-                    var tokens = runText
-                        .split(whereSeparator: { $0.isWhitespace })
-                        .map { String($0) }
-                        .filter { !$0.isEmpty }
-                    if tokens.isEmpty {
-                        prevEndedWithWhitespace = endsWithWhitespace
-                        continue
-                    }
-
-                    extractedAnyRunWord = true
-                    let runTimeMs = run.audioTimeRange.flatMap { Self.cmTimeRangeToMs($0, durationMs: durationMs) }
-                    let bounds = runTimeMs ?? fallbackRange ?? (lastWordEndMs, max(lastWordEndMs, durationMs))
-                    let startMs = max(0, min(durationMs, bounds.startMs))
-                    let endMs = max(startMs, min(durationMs, bounds.endMs))
-                    let spanMs = max(0, endMs - startMs)
-                    let totalTokens = tokens.count
-                    var tokenStartOffset = 0
-
-                    if !startsWithWhitespace && !prevEndedWithWhitespace && !collectedWords.isEmpty {
-                        let leadingChunk = tokens.removeFirst()
-                        let lastIdx = collectedWords.count - 1
-                        collectedWords[lastIdx].word += leadingChunk
-                        let gluedEndMs = tokens.isEmpty
-                            ? endMs
-                            : min(durationMs, startMs + Int((Double(spanMs) / Double(totalTokens)).rounded()))
-                        let clampedGluedEnd = max(
-                            collectedWords[lastIdx].startMs,
-                            max(collectedWords[lastIdx].endMs, min(durationMs, gluedEndMs))
-                        )
-                        collectedWords[lastIdx].endMs = clampedGluedEnd
-                        lastWordEndMs = max(lastWordEndMs, clampedGluedEnd)
-                        tokenStartOffset = 1
-                    }
-
-                    let timingSource: String
-                    if totalTokens == 1 && runTimeMs != nil {
-                        timingSource = "earlybird_stream"
-                    } else {
-                        timingSource = "vad_interpolated"
-                    }
-
-                    for (offsetIdx, token) in tokens.enumerated() {
-                        let idx = tokenStartOffset + offsetIdx
-                        let wStart = startMs + Int((Double(spanMs) * Double(idx) / Double(totalTokens)).rounded())
-                        let wEnd = max(
-                            wStart,
-                            startMs + Int((Double(spanMs) * Double(idx + 1) / Double(totalTokens)).rounded())
-                        )
-                        let clampedStart = max(0, min(durationMs, wStart))
-                        let clampedEnd = max(clampedStart, min(durationMs, wEnd))
-                        collectedWords.append(
-                            WordResultItem(
-                                word: token,
-                                startMs: clampedStart,
-                                endMs: clampedEnd,
-                                confidence: 1.0,
-                                timingSource: timingSource
-                            )
-                        )
-                        lastWordEndMs = max(lastWordEndMs, clampedEnd)
-                    }
-
-                    prevEndedWithWhitespace = endsWithWhitespace
-                }
-
-                if !extractedAnyRunWord {
-                    let tokens = plainText
-                        .split(whereSeparator: { $0.isWhitespace })
-                        .map { String($0) }
-                        .filter { !$0.isEmpty }
-                    let bounds = fallbackRange ?? (lastWordEndMs, max(lastWordEndMs, durationMs))
-                    let startMs = max(0, min(durationMs, bounds.startMs))
-                    let endMs = max(startMs, min(durationMs, bounds.endMs))
-                    let spanMs = max(0, endMs - startMs)
-                    for (idx, token) in tokens.enumerated() {
-                        let wStart = startMs + Int((Double(spanMs) * Double(idx) / Double(tokens.count)).rounded())
-                        let wEnd = max(
-                            wStart,
-                            startMs + Int((Double(spanMs) * Double(idx + 1) / Double(tokens.count)).rounded())
-                        )
-                        collectedWords.append(
-                            WordResultItem(
-                                word: token,
-                                startMs: min(durationMs, wStart),
-                                endMs: min(durationMs, wEnd),
-                                confidence: 1.0,
-                                timingSource: "vad_interpolated"
-                            )
-                        )
-                        lastWordEndMs = max(lastWordEndMs, min(durationMs, wEnd))
-                    }
+            let assetStatus = await AssetInventory.status(forModules: [transcriber])
+            if assetStatus != .installed {
+                let installedStatus = try await Self.ensureAssetsInstalled(mode: .speechTranscriber)
+                guard installedStatus.installed else {
+                    throw OpenPlaudError.speechError(installedStatus.message)
                 }
             }
-            return collectedWords
+
+            analyzer = SpeechAnalyzer(modules: [transcriber])
+            consumerTask = Task<[WordResultItem], Error> {
+                var collectedWords: [WordResultItem] = []
+                var lastWordEndMs = 0
+                for try await result in transcriber.results {
+                    guard result.isFinal else { continue }
+                    Self.extractWords(
+                        fromText: result.text,
+                        range: result.range,
+                        durationMs: durationMs,
+                        lastWordEndMs: &lastWordEndMs,
+                        collectedWords: &collectedWords
+                    )
+                }
+                return collectedWords
+            }
+
+        case .dictationTranscriber:
+            guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: targetLocale) else {
+                throw OpenPlaudError.speechError("Apple Dictation does not support \(Self.defaultLocaleIdentifier).")
+            }
+
+            let preset = DictationTranscriber.Preset.timeIndexedLongDictation
+            let transcriber = DictationTranscriber(
+                locale: locale,
+                contentHints: preset.contentHints,
+                transcriptionOptions: preset.transcriptionOptions,
+                reportingOptions: preset.reportingOptions,
+                attributeOptions: preset.attributeOptions.union([.audioTimeRange])
+            )
+
+            let assetStatus = await AssetInventory.status(forModules: [transcriber])
+            if assetStatus != .installed {
+                let installedStatus = try await Self.ensureAssetsInstalled(mode: .dictationTranscriber)
+                guard installedStatus.installed else {
+                    throw OpenPlaudError.speechError(installedStatus.message)
+                }
+            }
+
+            analyzer = SpeechAnalyzer(modules: [transcriber])
+            if !customTerms.isEmpty {
+                let context = AnalysisContext()
+                context.contextualStrings[.general] = Array(customTerms.prefix(PersonalDictionaryParser.maxTerms))
+                try? await analyzer.setContext(context)
+            }
+
+            consumerTask = Task<[WordResultItem], Error> {
+                var collectedWords: [WordResultItem] = []
+                var lastWordEndMs = 0
+                for try await result in transcriber.results {
+                    guard result.isFinal else { continue }
+                    Self.extractWords(
+                        fromText: result.text,
+                        range: result.range,
+                        durationMs: durationMs,
+                        lastWordEndMs: &lastWordEndMs,
+                        collectedWords: &collectedWords
+                    )
+                }
+                return collectedWords
+            }
         }
 
         do {
@@ -443,6 +580,8 @@ final class SpeechService {
 
 @available(iOS 26.0, *)
 final class LiveSpeechSession {
+    private let mode: SpeechService.AppleSpeechMode
+    private let customTerms: [String]
     private let onUpdate: ([String: Any]) -> Void
     private let lock = NSLock()
     private var continuation: AsyncStream<AnalyzerInput>.Continuation?
@@ -457,7 +596,13 @@ final class LiveSpeechSession {
     private var receivedAnyInput = false
     private var isStopped = false
 
-    init(onUpdate: @escaping ([String: Any]) -> Void) {
+    init(
+        mode: SpeechService.AppleSpeechMode = .speechTranscriber,
+        customTerms: [String] = [],
+        onUpdate: @escaping ([String: Any]) -> Void
+    ) {
+        self.mode = mode
+        self.customTerms = customTerms
         self.onUpdate = onUpdate
     }
 
@@ -467,29 +612,118 @@ final class LiveSpeechSession {
         return try body()
     }
 
+    private func handleLiveResult(text rawText: AttributedString, isFinal: Bool) {
+        let text = String(rawText.characters)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return }
+
+        let payload: [String: Any] = self.withLock {
+            if isFinal {
+                self.committedLines.append(text)
+                self.utteranceIndex += 1
+                return [
+                    "type": "live_partial",
+                    "utterance_index": self.utteranceIndex,
+                    "committed": self.committedLines,
+                    "partial_text": "",
+                    "guess": [String]()
+                ]
+            } else {
+                let guessTokens = text
+                    .split(whereSeparator: { $0.isWhitespace })
+                    .map { String($0) }
+                return [
+                    "type": "live_partial",
+                    "utterance_index": self.utteranceIndex,
+                    "committed": self.committedLines,
+                    "partial_text": text,
+                    "guess": guessTokens
+                ]
+            }
+        }
+        self.onUpdate(payload)
+    }
+
     func start() async throws {
         let targetLocale = Locale(identifier: "en-US")
-        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: targetLocale) else {
-            throw OpenPlaudError.speechError("Live SpeechTranscriber does not support en-US.")
-        }
-
-        let transcriber = SpeechTranscriber(
-            locale: locale,
-            transcriptionOptions: [],
-            reportingOptions: [.volatileResults],
-            attributeOptions: [.audioTimeRange]
-        )
-        let status = await AssetInventory.status(forModules: [transcriber])
-        guard status == .installed else {
-            throw OpenPlaudError.speechError("On-device Apple Speech model is not installed.")
-        }
-
-        let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
-
+        let format: AVAudioFormat?
+        let analyzer: SpeechAnalyzer
         var capturedContinuation: AsyncStream<AnalyzerInput>.Continuation?
         let stream = AsyncStream<AnalyzerInput> { cont in
             capturedContinuation = cont
+        }
+        let newConsumerTask: Task<Void, Never>
+
+        switch mode {
+        case .speechTranscriber:
+            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: targetLocale) else {
+                throw OpenPlaudError.speechError("Live SpeechTranscriber does not support en-US.")
+            }
+
+            let preset = SpeechTranscriber.Preset.timeIndexedProgressiveTranscription
+            let transcriber = SpeechTranscriber(
+                locale: locale,
+                transcriptionOptions: preset.transcriptionOptions,
+                reportingOptions: preset.reportingOptions.union([.volatileResults]),
+                attributeOptions: preset.attributeOptions.union([.audioTimeRange])
+            )
+            let status = await AssetInventory.status(forModules: [transcriber])
+            guard status == .installed else {
+                throw OpenPlaudError.speechError("On-device Apple Speech model is not installed.")
+            }
+
+            format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+            analyzer = SpeechAnalyzer(modules: [transcriber])
+            newConsumerTask = Task { [weak self] in
+                do {
+                    for try await result in transcriber.results {
+                        guard let self = self else { break }
+                        self.handleLiveResult(text: result.text, isFinal: result.isFinal)
+                    }
+                } catch {
+                    // Swallow live preview stream errors; final file transcription handles authoritative output.
+                }
+            }
+
+        case .dictationTranscriber:
+            guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: targetLocale) else {
+                throw OpenPlaudError.speechError("Live DictationTranscriber does not support en-US.")
+            }
+
+            let preset = DictationTranscriber.Preset.progressiveLongDictation
+            let transcriber = DictationTranscriber(
+                locale: locale,
+                contentHints: preset.contentHints,
+                transcriptionOptions: preset.transcriptionOptions,
+                reportingOptions: preset.reportingOptions.union([.volatileResults]),
+                attributeOptions: preset.attributeOptions.union([.audioTimeRange])
+            )
+            let status = await AssetInventory.status(forModules: [transcriber])
+            guard status == .installed else {
+                throw OpenPlaudError.speechError("On-device Apple Dictation model is not installed.")
+            }
+
+            format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+            analyzer = SpeechAnalyzer(modules: [transcriber])
+            if !customTerms.isEmpty {
+                let context = AnalysisContext()
+                context.contextualStrings[.general] = Array(customTerms.prefix(PersonalDictionaryParser.maxTerms))
+                try? await analyzer.setContext(context)
+            }
+            newConsumerTask = Task { [weak self] in
+                do {
+                    for try await result in transcriber.results {
+                        guard let self = self else { break }
+                        self.handleLiveResult(text: result.text, isFinal: result.isFinal)
+                    }
+                } catch {
+                    // Swallow live preview stream errors; final file transcription handles authoritative output.
+                }
+            }
+        }
+
+        let newAnalyzerTask = Task {
+            try? await analyzer.start(inputSequence: stream)
         }
 
         withLock {
@@ -500,49 +734,8 @@ final class LiveSpeechSession {
             self.receivedAnyInput = false
             self.committedLines = []
             self.utteranceIndex = 0
-        }
-
-        consumerTask = Task { [weak self] in
-            do {
-                for try await result in transcriber.results {
-                    guard let self = self else { break }
-                    let text = String(result.text.characters)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if text.isEmpty { continue }
-
-                    let payload: [String: Any] = self.withLock {
-                        if result.isFinal {
-                            self.committedLines.append(text)
-                            self.utteranceIndex += 1
-                            return [
-                                "type": "live_partial",
-                                "utterance_index": self.utteranceIndex,
-                                "committed": self.committedLines,
-                                "partial_text": "",
-                                "guess": [String]()
-                            ]
-                        } else {
-                            let guessTokens = text
-                                .split(whereSeparator: { $0.isWhitespace })
-                                .map { String($0) }
-                            return [
-                                "type": "live_partial",
-                                "utterance_index": self.utteranceIndex,
-                                "committed": self.committedLines,
-                                "partial_text": text,
-                                "guess": guessTokens
-                            ]
-                        }
-                    }
-                    self.onUpdate(payload)
-                }
-            } catch {
-                // Swallow live preview stream errors; final file transcription handles authoritative output.
-            }
-        }
-
-        analyzerTask = Task {
-            try? await analyzer.start(inputSequence: stream)
+            self.consumerTask = newConsumerTask
+            self.analyzerTask = newAnalyzerTask
         }
     }
 
@@ -563,6 +756,7 @@ final class LiveSpeechSession {
         if let targetFormat = targetFormat, !Self.formatsMatch(buffer.format, targetFormat) {
             if activeConverter == nil || prevFormat == nil || !Self.formatsMatch(prevFormat!, buffer.format) {
                 activeConverter = AVAudioConverter(from: buffer.format, to: targetFormat)
+                activeConverter?.sampleRateConverterQuality = AVAudioQuality.max.rawValue
                 lock.lock()
                 converter = activeConverter
                 lastInputFormat = buffer.format

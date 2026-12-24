@@ -186,7 +186,11 @@ class LocalLlmRefinementProvider(RefinementProvider):
         self.model = model
         self.timeout_s = float(timeout_s)
 
-    def refine(self, segments: list[SegmentInput]) -> RefinementResult:
+    def refine(
+        self,
+        segments: list[SegmentInput],
+        personal_dictionary: list[str] | None = None,
+    ) -> RefinementResult:
         if not self.model:
             raise ValueError(
                 "Local LLM model is not configured yet. Configure a local model name "
@@ -205,7 +209,15 @@ class LocalLlmRefinementProvider(RefinementProvider):
             )
 
         url = f"{self.base_url.rstrip('/')}/v1/chat/completions"
-        messages = [{"role": "user", "content": build_cleanup_prompt(segments)}]
+        messages = [
+            {
+                "role": "user",
+                "content": build_cleanup_prompt(
+                    segments,
+                    personal_dictionary=personal_dictionary,
+                ),
+            }
+        ]
         try:
             response = httpx.post(
                 url,
