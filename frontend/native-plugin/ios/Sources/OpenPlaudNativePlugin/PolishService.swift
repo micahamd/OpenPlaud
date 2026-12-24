@@ -223,19 +223,39 @@ final class StubRefinementProvider: RefinementProviderProtocol {
     }
 }
 
-#if canImport(FoundationModels)
-@available(iOS 26.0, *)
-@Generable
-fileprivate struct PolishedSegmentOutput {
-    @Guide(description: "Cleaned, properly punctuated paragraph preserving all original facts and meaning without verbal fillers.")
-    var text: String
-}
-#endif
-
 final class AppleFoundationRefinementProvider: RefinementProviderProtocol {
     let providerName = "apple_foundation"
     let modelName = "apple_foundation_on_device"
     let promptVersion = OpenPlaudConstants.promptVersion
+
+    private static let excessNewlinesRegex = try! NSRegularExpression(pattern: #"(\r?\n){3,}"#)
+    private static let preamblePrefixes: [String] = [
+        "here is", "here's", "polished", "cleaned",
+        "revised", "edited", "transcript", "output"
+    ]
+    private static let refusalPhrases: [String] = [
+        "i'm sorry, i can't",
+        "i'm sorry, i cannot",
+        "sorry, i can't",
+        "sorry, i cannot",
+        "i cannot assist",
+        "i can't assist",
+        "i cannot help with that",
+        "i can't help with that",
+        "i'm unable to assist",
+        "i am unable to assist",
+        "i'm unable to fulfill",
+        "i cannot fulfill",
+        "i can't fulfill",
+        "as an ai"
+    ]
+
+    #if canImport(FoundationModels)
+    @available(iOS 26.0, *)
+    private static func makePermissiveModel() -> SystemLanguageModel {
+        SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+    }
+    #endif
 
     static func splitIntoSentenceChunks(_ text: String, maxWordsPerChunk: Int = 650) -> [String] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -323,11 +343,11 @@ final class AppleFoundationRefinementProvider: RefinementProviderProtocol {
     static func availabilityStatus() -> AppleFoundationStatus {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
-            switch SystemLanguageModel.default.availability {
+            switch Self.makePermissiveModel().availability {
             case .available:
                 return AppleFoundationStatus(
                     available: true,
-                    reason: "Apple Intelligence on-device model ready."
+                    reason: "Apple Intelligence on-device model ready (permissive text-editing mode)."
                 )
             case .unavailable(.deviceNotEligible):
                 return AppleFoundationStatus(
@@ -360,13 +380,86 @@ final class AppleFoundationRefinementProvider: RefinementProviderProtocol {
 
     static func buildInstructions(customTerms: [String]) -> String {
         var instructions = OpenPlaudConstants.polishPromptSummary
-            + "\nDo not omit facts, names, numbers, or meaning. Return only the cleaned paragraph."
+            + "\nDo not omit facts, names, numbers, or meaning."
+            + "\nReturn ONLY the cleaned text itself with no preamble, no explanations, no surrounding quotes, and no markdown formatting."
             + "\nPreserve any leading bracketed title markers such as [Title] unchanged."
         if !customTerms.isEmpty {
             instructions += "\nPersonal dictionary (prefer these exact spellings for matching names, terms, or acronyms when clearly intended in context): "
                 + customTerms.joined(separator: ", ")
         }
         return instructions
+    }
+
+    static func sanitizePlainStringResponse(_ raw: String, originalChunk: String) -> String {
+        var result = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Strip enclosing markdown code fence (e.g. ```text ... ```).
+        if result.hasPrefix("```") && result.hasSuffix("```"),
+           let firstNewline = result.firstIndex(of: "\n"),
+           let lastNewline = result.lastIndex(of: "\n") {
+            let openingLine = String(result[..<firstNewline]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let closingLineStart = result.index(after: lastNewline)
+            let closingLine = String(result[closingLineStart...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if openingLine.hasPrefix("```") && closingLine == "```" {
+                let innerStart = result.index(after: firstNewline)
+                if innerStart <= lastNewline {
+                    result = String(result[innerStart..<lastNewline]).trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    result = ""
+                }
+            }
+        }
+
+        // Strip a single leading boilerplate preamble line.
+        if let firstNewline = result.firstIndex(of: "\n") {
+            let firstLine = result[..<firstNewline]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            if firstLine.hasSuffix(":") && preamblePrefixes.contains(where: { firstLine.hasPrefix($0) }) {
+                let afterFirstNewline = result.index(after: firstNewline)
+                result = String(result[afterFirstNewline...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        // Strip matching outer straight or curly double quotes if the original chunk was unquoted.
+        let trimmedOriginal = originalChunk.trimmingCharacters(in: .whitespacesAndNewlines)
+        let originalStartsQuoted = trimmedOriginal.hasPrefix("\"") || trimmedOriginal.hasPrefix("\u{201C}")
+        if !originalStartsQuoted && result.count >= 2 {
+            let hasMatchingStraightQuotes = result.first == "\"" && result.last == "\""
+            let hasMatchingCurlyQuotes = result.first == "\u{201C}" && result.last == "\u{201D}"
+            if hasMatchingStraightQuotes || hasMatchingCurlyQuotes {
+                result = String(result.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        // Collapse 3 or more consecutive newlines into \n\n.
+        let fullRange = NSRange(result.startIndex..<result.endIndex, in: result)
+        result = excessNewlinesRegex.stringByReplacingMatches(
+            in: result,
+            options: [],
+            range: fullRange,
+            withTemplate: "\n\n"
+        )
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func isLikelySafetyRefusal(_ candidate: String, originalChunk: String) -> Bool {
+        let normalized = candidate
+            .lowercased()
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{2018}", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else {
+            return false
+        }
+        guard refusalPhrases.contains(where: { normalized.contains($0) }) else {
+            return false
+        }
+        let (score, _) = RetentionGuardrail.computeRetentionScore(
+            rawSegments: [SegmentInputItem(id: "c", text: originalChunk)],
+            refinedMap: ["c": candidate]
+        )
+        return score < 0.20
     }
 
     func refine(segments: [SegmentInputItem], customTerms: [String]) async throws -> RefinementResultItem {
@@ -378,6 +471,7 @@ final class AppleFoundationRefinementProvider: RefinementProviderProtocol {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             let instructions = Self.buildInstructions(customTerms: customTerms)
+            let model = Self.makePermissiveModel()
 
             var segmentMap: [String: String] = [:]
             var nonEmptyParts: [String] = []
@@ -406,12 +500,26 @@ final class AppleFoundationRefinementProvider: RefinementProviderProtocol {
                 var polishedChunks: [String] = []
                 polishedChunks.reserveCapacity(chunks.count)
                 for chunk in chunks {
-                    let session = LanguageModelSession(instructions: instructions)
-                    let response = try await session.respond(
-                        to: chunk,
-                        generating: PolishedSegmentOutput.self
-                    )
-                    let candidate = response.content.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let session = LanguageModelSession(model: model, instructions: instructions)
+                    let rawResponseText: String
+                    do {
+                        let response = try await session.respond(to: chunk)
+                        rawResponseText = response.content
+                    } catch {
+                        let desc = String(describing: error).lowercased()
+                        if desc.contains("guardrail") || desc.contains("safety") || desc.contains("refusal") {
+                            throw OpenPlaudError.refinementError(
+                                "Apple Intelligence refused to polish this passage under its built-in safety policy. Your original transcript was left unchanged."
+                            )
+                        }
+                        throw error
+                    }
+                    let candidate = Self.sanitizePlainStringResponse(rawResponseText, originalChunk: chunk)
+                    if Self.isLikelySafetyRefusal(candidate, originalChunk: chunk) {
+                        throw OpenPlaudError.refinementError(
+                            "Apple Intelligence refused to polish this passage under its built-in safety policy. Your original transcript was left unchanged."
+                        )
+                    }
                     polishedChunks.append(candidate.isEmpty ? chunk : candidate)
                 }
 

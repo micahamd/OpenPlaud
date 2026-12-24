@@ -1483,4 +1483,97 @@ final class OpenPlaudNativeTests: XCTestCase {
         XCTAssertEqual(splitMarker.marker, "[My Note]")
         XCTAssertEqual(splitMarker.body, "hello world")
     }
+
+    // MARK: - 16. Apple Foundation Plain String Sanitizer & Refusal Guard
+
+    func testAppleFoundationPlainStringSanitizerAndRefusalGuard() {
+        let instructions = AppleFoundationRefinementProvider.buildInstructions(customTerms: [])
+        XCTAssertTrue(instructions.contains("Return ONLY the cleaned text"))
+        XCTAssertTrue(instructions.contains("bracketed title markers"))
+
+        // Strips markdown code fence.
+        let fenced = "```text\nAncient accounts describe recurring cycles.\n```"
+        XCTAssertEqual(
+            AppleFoundationRefinementProvider.sanitizePlainStringResponse(
+                fenced,
+                originalChunk: "ancient accounts describe recurring cycles"
+            ),
+            "Ancient accounts describe recurring cycles."
+        )
+
+        // Strips boilerplate preamble line.
+        let preambled = "Here is the polished transcript:\n\nAncient accounts describe recurring cycles."
+        XCTAssertEqual(
+            AppleFoundationRefinementProvider.sanitizePlainStringResponse(
+                preambled,
+                originalChunk: "ancient accounts describe recurring cycles"
+            ),
+            "Ancient accounts describe recurring cycles."
+        )
+
+        // Strips outer straight double quotes when original chunk was unquoted.
+        let wrapped = "\"Ancient accounts describe recurring cycles.\""
+        XCTAssertEqual(
+            AppleFoundationRefinementProvider.sanitizePlainStringResponse(
+                wrapped,
+                originalChunk: "ancient accounts describe recurring cycles"
+            ),
+            "Ancient accounts describe recurring cycles."
+        )
+
+        // Preserves outer quotes when original chunk started with quotes.
+        XCTAssertEqual(
+            AppleFoundationRefinementProvider.sanitizePlainStringResponse(
+                wrapped,
+                originalChunk: "\"ancient accounts describe recurring cycles\""
+            ),
+            wrapped
+        )
+
+        // Leaves ordinary clean text untouched.
+        let clean = "Ancient accounts describe recurring cycles."
+        XCTAssertEqual(
+            AppleFoundationRefinementProvider.sanitizePlainStringResponse(
+                clean,
+                originalChunk: "ancient accounts describe recurring cycles"
+            ),
+            clean
+        )
+
+        // Collapses 3+ consecutive newlines to \n\n.
+        let spaced = "First paragraph.\n\n\nSecond paragraph.\n\n\n\nThird paragraph."
+        XCTAssertEqual(
+            AppleFoundationRefinementProvider.sanitizePlainStringResponse(
+                spaced,
+                originalChunk: "first paragraph second paragraph third paragraph"
+            ),
+            "First paragraph.\n\nSecond paragraph.\n\nThird paragraph."
+        )
+
+        // Refusal guard catches canned refusal against benign historical/mythological passage.
+        let historicalChunk = "um ancient oral traditions from several distant regions describe recurring global catastrophe reshaping coastlines rivers valleys and human settlements over centuries"
+        XCTAssertTrue(
+            AppleFoundationRefinementProvider.isLikelySafetyRefusal(
+                "I'm sorry, I can't help with that.",
+                originalChunk: historicalChunk
+            )
+        )
+
+        // Refusal guard allows a properly polished version of that same passage.
+        let polishedHistorical = "Ancient oral traditions from several distant regions describe recurring global catastrophe reshaping coastlines, rivers, valleys, and human settlements over centuries."
+        XCTAssertFalse(
+            AppleFoundationRefinementProvider.isLikelySafetyRefusal(
+                polishedHistorical,
+                originalChunk: historicalChunk
+            )
+        )
+
+        // Refusal guard does not flag literal spoken apology phrase present in original chunk.
+        XCTAssertFalse(
+            AppleFoundationRefinementProvider.isLikelySafetyRefusal(
+                "I'm sorry, I can't help with that.",
+                originalChunk: "um i'm sorry i can't help with that"
+            )
+        )
+    }
 }
