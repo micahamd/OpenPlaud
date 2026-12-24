@@ -176,3 +176,15 @@ CHRONOLOGICAL LOG
   Windows Frontend Verification: npx tsc -p tsconfig.app.json --noEmit exit 0; npx oxlint src/ found 0 warnings and 0 errors (18 files, 116 rules, 90ms); npm run build exit 0 (dist/index.html 0.47 kB, dist/assets/index-DPFTHOx9.css 25.58 kB, dist/assets/index-CmRCL7tf.js 348.76 kB, built in 198ms).
   Privacy Hygiene: git ls-files returned 0 tracked .env, .ipa, dist-ios, or .safetensors files; git grep confirmed only legitimate smtp_password and SMTP_PASSWORD env var/field names with zero personal emails, IPs, passwords, or tokens.
   Phase 5.5 and Phase 6 Cross-Check: All Phase 5.5 and Phase 6 acceptance criteria are VERIFIED.
+
+2026-12-24T12:52:00+12:00 - Repository polish and public release v1.0.0 completed (VERIFIED).
+  Documentation and Assets (ios_dev commit 6ca6c61, mirrored docs-only to Windows_dev commit 1440a31):
+    - Added README.md with hero icon, shields, screenshots gallery, feature summary, free Apple ID iOS sideloading guide (Sideloadly / AltStore / SideStore, Developer Mode, first-launch setup, in-place 7-day refresh), Windows local setup guide, DIY GitHub Actions IPA instructions, branch map, and MIT credits.
+    - Added MIT LICENSE (detected by GitHub as SPDX MIT) and safe placeholder .env.example (SMTP_PASSWORD, optional DATA_DIR).
+    - Captured 5 clean demo screenshots from strictly isolated DATA_DIR=data/_readme_screenshots plus 256x256 app-icon.png under docs/screenshots/: app-icon.png, desktop-workspace.png, desktop-spectrogram-split.png, desktop-dark-diff.png, mobile-library-dock.png, mobile-export.png.
+  GitHub Repository Metadata:
+    - Added 12 topics: apple-intelligence, capacitor, earlybird, foundation-models, ios, local-first, offline-first, open-source, speech-to-text, sqlite, swift, voice-notes.
+    - Published public Release v1.0.0 (https://github.com/micahamd/OpenPlaud/releases/tag/v1.0.0) targeting ios_dev with OpenPlaud-unsigned.ipa (2553324 bytes, built and verified in run 51468953089).
+  Privacy and Hygiene Cross-Check:
+    - Verified origin/Windows_dev (1440a31) and origin/ios_dev contain zero .env, .ipa, dist-ios/, or .safetensors files (and Windows_dev contains zero frontend/ios/ files).
+    - Cross-Check: All repository polish and public release criteria are VERIFIED.
