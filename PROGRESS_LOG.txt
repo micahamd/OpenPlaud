@@ -260,3 +260,16 @@ CHRONOLOGICAL LOG
     - Swift XCTest (run 51682106374): 16/16 passed in 38.369s (0 failures), including testAppleFoundationPlainStringSanitizerAndRefusalGuard (0.032s).
     - Unsigned IPA Artifact: OpenPlaud-unsigned-ipa (2.5 MB) uploaded to GitHub Actions run 51682106374; NOT downloaded to local dist-ios/ per user request.
     - GitHub Release v1.0.0 and origin/Windows_dev (1440a3145bfa6c54c18eb4810ae2460f337fb2fd) remain untouched.
+
+2026-12-25T11:16:00+12:00 - iOS WKWebView zoom lock and scroll preservation fix completed (VERIFIED).
+  Git Checkpoint (ios_dev): fb73e4a Fix iOS WebView auto zoom on input focus and lock viewport scale.
+  Changes:
+    frontend/index.html: updated viewport meta tag to width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover.
+    frontend/src/index.css: added touch-action manipulation on html/body/#root; added touch overflow scrolling and overscroll-behavior-y contain on .library-list, .workspace-scroll, and .modal-card; bounded .select-input and .text-input with max-width 100% and min-width 0; set font-size 16px on all mobile form controls under max-width 899px and updated .recorder-engine-select under max-width 640px to 16px / height 36px while keeping the 68px record button and dock layout intact.
+    OpenPlaudNativePlugin.swift: conditionally imported UIKit and scheduled main-thread lock of webView.scrollView minimumZoomScale, maximumZoomScale, and zoomScale to 1.0, bouncesZoom false, and pinchGestureRecognizer disabled without altering delegate or isScrollEnabled.
+  Verification:
+    Frontend (Windows): npx tsc -p tsconfig.app.json --noEmit exit 0; npx oxlint src/ 0 warnings and 0 errors (18 files, 116 rules); npm run build exit 0; npx cap sync ios exit 0.
+    Cloud CI (run 51684121566 on fb73e4a, macos-26, Xcode 26.6, iOS 26.5 SDK): PASSED first try in 4m48s.
+    Swift XCTest (run 51684121566): 16/16 passed in 30.218s (0 failures).
+    Unsigned IPA Artifact: OpenPlaud-unsigned-ipa (2.5 MB) uploaded to GitHub Actions run 51684121566; NOT downloaded to local dist-ios/ per user request.
+    GitHub Release v1.0.0 and origin/Windows_dev (1440a3145bfa6c54c18eb4810ae2460f337fb2fd) remain untouched.
