@@ -188,3 +188,20 @@ CHRONOLOGICAL LOG
   Privacy and Hygiene Cross-Check:
     - Verified origin/Windows_dev (1440a31) and origin/ios_dev contain zero .env, .ipa, dist-ios/, or .safetensors files (and Windows_dev contains zero frontend/ios/ files).
     - Cross-Check: All repository polish and public release criteria are VERIFIED.
+
+2026-12-24T14:01:00+12:00 - Single continuous transcript fix completed (VERIFIED).
+  Git Checkpoint: 317b6ad (rebased cleanly onto origin/ios_dev 0a57a9a) - Unify transcript into single continuous section without time markers.
+  Native iOS Changes:
+    - SpeechService.swift: groupWordsIntoSegments now always emits one single continuous SegmentResultItem across arbitrary pauses while preserving all word-level millisecond timestamps; fixed AttributedString run-boundary word merging to avoid stray mid-word spaces.
+    - EarlybirdSwiftEngine.swift: keeps bounded <= 25 s AdaptiveEnergyVAD decoding internally while merging all decoded words into one single continuous SegmentResultItem.
+    - PolishService.swift: added splitIntoSentenceChunks (maxWordsPerChunk=650) so Apple FoundationModels polishes short notes in one pass and long continuous transcripts safely within the 4,096-token context window.
+    - OpenPlaudCoreService.swift: manualEdit scores retention against unified raw text when saving legacy multi-segment recordings from the single-box editor.
+  Frontend Changes:
+    - TranscriptView.tsx / App.tsx / index.css: removed all per-segment timestamp badges across Raw, Polished/Edited, Diff, Edit, and Transcribing views; unified display and single auto-resizing textarea editor; preserved word click-to-seek, low-confidence underlines, split-mode cut targets, and unified Semantic Entity Diff Guard warnings.
+  Verification:
+    - Frontend (Windows): tsc exit 0, oxlint src/ 0 warnings and 0 errors (18 files), npm run build exit 0, npx cap sync ios exit 0.
+    - Backend (Windows): uv run pytest -v passed 37/37 in 229.04s (0 failures, 2 upstream silero_vad warnings).
+    - Cloud CI (run 51486676923, macos-26, Xcode 26.6, iOS 26.5 SDK): PASSED first try in 4m52s.
+    - Swift XCTest: 11/11 passed in 33.439s (0 failures), including testLongPausesMergeIntoSingleContinuousSegment (0.205s).
+    - Updated unsigned IPA: dist-ios\OpenPlaud-unsigned.ipa (2556868 bytes, 40 entries; Info.plist, App, public/index.html, capacitor.config.json with OpenPlaudNativePlugin, Metadata.appintents/extract.actionsdata verified).
+    - origin/Windows_dev untouched at 1440a3145bfa6c54c18eb4810ae2460f337fb2fd.
