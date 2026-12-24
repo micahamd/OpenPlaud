@@ -1,5 +1,8 @@
 import Capacitor
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @objc(OpenPlaudNativePlugin)
 public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
@@ -45,6 +48,17 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     public override func load() {
         super.load()
+        #if canImport(UIKit)
+        DispatchQueue.main.async { [weak self] in
+            guard let webView = self?.bridge?.webView else { return }
+            let scrollView = webView.scrollView
+            scrollView.minimumZoomScale = 1.0
+            scrollView.maximumZoomScale = 1.0
+            scrollView.zoomScale = 1.0
+            scrollView.bouncesZoom = false
+            scrollView.pinchGestureRecognizer?.isEnabled = false
+        }
+        #endif
         do {
             let service = try OpenPlaudCoreService(registerAsShared: true)
             service.onRecordingEvent = { [weak self] payload in
