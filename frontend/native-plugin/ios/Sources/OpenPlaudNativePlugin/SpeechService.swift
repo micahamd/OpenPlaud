@@ -722,8 +722,8 @@ final class LiveSpeechSession {
             }
         }
 
-        let newAnalyzerTask = Task {
-            try? await analyzer.start(inputSequence: stream)
+        let newAnalyzerTask: Task<Void, Never> = Task {
+            _ = try? await analyzer.start(inputSequence: stream)
         }
 
         withLock {
