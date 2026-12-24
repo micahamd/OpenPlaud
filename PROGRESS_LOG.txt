@@ -205,3 +205,28 @@ CHRONOLOGICAL LOG
     - Swift XCTest: 11/11 passed in 33.439s (0 failures), including testLongPausesMergeIntoSingleContinuousSegment (0.205s).
     - Updated unsigned IPA: dist-ios\OpenPlaud-unsigned.ipa (2556868 bytes, 40 entries; Info.plist, App, public/index.html, capacitor.config.json with OpenPlaudNativePlugin, Metadata.appintents/extract.actionsdata verified).
     - origin/Windows_dev untouched at 1440a3145bfa6c54c18eb4810ae2460f337fb2fd.
+
+2026-12-24T14:46:00+12:00 - iOS audio fidelity, Bluetooth mic toggle, Apple DictationTranscriber, and offline Personal Dictionary completed (VERIFIED).
+  Git Checkpoints (ios_dev):
+    - e1726b5 Add iOS audio session bluetooth toggle DictationTranscriber and offline dictionary
+    - 589c31b Fix analyzerTask return type in SpeechService
+    - 7b0e316 Split PersonalDictionaryParser on Unicode scalars for CRLF
+  Note: Hardcoded en-US locale in SpeechService.swift intentionally preserved per user request.
+  Native iOS Changes:
+    - AudioRecorderService.swift / RollingBufferService.swift: Switched default capture from spokenAudio + forced allowBluetoothHFP to Measurement mode with built-in iPhone microphone preference, 48 kHz preferred hardware rate, setPrefersNoInterruptionsFromSystemAlerts(true), and max-quality AVAudioConverter resampling. Added app-specific use_bluetooth_mic setting (default false); when enabled, uses default mode with allowBluetoothHFP plus iOS 26 bluetoothHighQualityRecording.
+    - SpeechService.swift: Added AppleSpeechMode (.speechTranscriber using SpeechTranscriber.Preset.transcription / timeIndexedProgressiveTranscription and .dictationTranscriber using DictationTranscriber.Preset.timeIndexedLongDictation / progressiveLongDictation) with separate model asset status and download handling. Applied AnalysisContext.contextualStrings[.general] biasing for DictationTranscriber when the Personal Dictionary is non-empty. Preserved single continuous transcript grouping and en-US locale.
+    - Database.swift: Extended recordings.transcription_engine CHECK constraint to allow apple_dictation and added idempotent migrateRecordingsEngineCheckIfNeededUnsafe() preserving existing rows and foreign keys.
+    - Models.swift / PolishService.swift / HybridASRCoordinator.swift / OpenPlaudCoreService.swift / OpenPlaudNativePlugin.swift: Added PersonalDictionaryParser (Unicode-scalar CRLF/CR/LF/comma splitting, control-char stripping, <= 80 chars, case-insensitive dedupe preserving first casing, max 100 terms), persisted use_bluetooth_mic and personal_dictionary in UserDefaults, and injected Personal Dictionary instructions into Apple FoundationModels polishing and Hybrid ASR cross-check calls.
+  Windows Backend and Frontend Changes:
+    - backend/app/: Persisted personal_dictionary in settings.json, added parse_personal_dictionary and serialize_personal_dictionary in prompts.py, updated RefinementProvider base and all 3 providers to accept personal_dictionary, injected dictionary spelling guidance into build_cleanup_prompt, and added backend/tests/test_personal_dictionary.py.
+    - frontend/src/: Added apple_dictation engine support, compact iOS RecorderBar dropdown selector (preserving desktop 2-button segmented control), 3-way iOS engine selector and per-engine model status/download buttons in SettingsModal, app-specific Bluetooth headset microphone toggle, cross-platform Personal Dictionary (Offline) chip + plaintext textarea editor, and iOS More menu re-transcribe actions for all 3 engines.
+  Verification:
+    - Frontend (Windows): npx tsc -p tsconfig.app.json --noEmit exit 0; npx oxlint src/ 0 warnings and 0 errors (18 files, 116 rules); npm run build exit 0; npx cap sync ios exit 0.
+    - Backend (Windows): uv run pytest -v passed 41/41 in 228.69s (0 failures, 2 upstream silero_vad DeprecationWarnings; 37 prior + 4 new personal dictionary tests).
+    - Cloud CI Iterations (macos-26, Xcode 26.6, iOS 26.5 SDK):
+      - Iteration 1 (run 51491894948 on e1726b5): 1 Swift compile error (Task<()?, Never> vs Task<Void, Never> in SpeechService.swift); fixed in 589c31b.
+      - Iteration 2 (run 51492242307 on 589c31b): compiled cleanly, 13/14 XCTests passed; 1 failure caught CRLF grapheme-cluster splitting bug in PersonalDictionaryParser.parse; fixed via unicodeScalars split in 7b0e316.
+      - Iteration 3 (run 51493337867 on 7b0e316): PASSED completely in 4m33s.
+    - Swift XCTest (run 51493337867): 14/14 passed in 30.122s (0 failures), including testBluetoothMicAudioSessionConfigAndSettingsPersistence, testDatabaseMigrationSupportsAppleDictationEngine, and testPersonalDictionaryParsingPersistenceAndPromptInjection.
+    - Updated unsigned IPA: dist-ios\OpenPlaud-unsigned.ipa (2581990 bytes, 40 zip entries; Info.plist, App, public/index.html, capacitor.config.json, AppIcon60x60@2x.png, Assets.car, Metadata.appintents/extract.actionsdata verified).
+    - origin/Windows_dev untouched at 1440a3145bfa6c54c18eb4810ae2460f337fb2fd.
