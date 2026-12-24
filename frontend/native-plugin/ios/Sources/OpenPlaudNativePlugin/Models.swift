@@ -29,14 +29,15 @@ enum PersonalDictionaryParser {
             return []
         }
 
-        let parts = raw.split(whereSeparator: { $0 == "\r" || $0 == "\n" || $0 == "," })
+        let parts = raw.unicodeScalars.split(whereSeparator: { scalar in
+            scalar == "\r" || scalar == "\n" || scalar == ","
+        })
         var seen = Set<String>()
         var result: [String] = []
         result.reserveCapacity(min(parts.count, maxTerms))
 
         for part in parts {
-            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
-            let strippedScalars = trimmed.unicodeScalars.filter {
+            let strippedScalars = part.filter {
                 $0.properties.generalCategory != .control
             }
             let cleaned = String(String.UnicodeScalarView(strippedScalars))
