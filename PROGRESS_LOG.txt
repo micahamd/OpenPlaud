@@ -245,3 +245,18 @@ CHRONOLOGICAL LOG
     Swift XCTest (run 51676962702): 15/15 passed in 31.571s (0 failures), including testStitchRetainsRecordingTitlesInRawWordsRevisionsAndPolish (2.980s).
     Unsigned IPA Artifact: OpenPlaud-unsigned-ipa (2.5 MB) uploaded to GitHub Actions run 51676962702; NOT downloaded to local dist-ios/ per user request.
     GitHub Release v1.0.0 and origin/Windows_dev (1440a3145bfa6c54c18eb4810ae2460f337fb2fd) remain untouched.
+
+2026-12-25T11:01:00+12:00 - Apple FoundationModels permissive guardrails and plain String output update completed (VERIFIED).
+  Git Checkpoint (ios_dev): ba71494 Use permissive guardrails and plain string output for Apple polish.
+  Changes (PolishService.swift, OpenPlaudNativeTests.swift):
+    - Removed unused @Generable PolishedSegmentOutput struct so permissiveContentTransformations does not silently fall back to strict default guardrails.
+    - Configured SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations) via makePermissiveModel() for availability checks and LanguageModelSession(model:instructions:) calls using plain session.respond(to:) String output.
+    - Updated instructions to request cleaned plain text only with no preamble, explanations, surrounding quotes, or markdown formatting while preserving leading bracketed title markers and Personal Dictionary spelling guidance.
+    - Added sanitizePlainStringResponse to strip outer markdown code fences, single boilerplate preamble lines, unquoted outer straight or curly double quotes, and excessive blank lines.
+    - Added isLikelySafetyRefusal combining refusal-phrase detection with single-segment retention score below 0.20 so literal spoken apology phrases are never falsely flagged, and mapped guardrail/refusal errors to a clear message leaving the original transcript unchanged.
+    - Added Swift XCTest #16: testAppleFoundationPlainStringSanitizerAndRefusalGuard.
+  Verification:
+    - Cloud CI (run 51682106374 on ba71494, macos-26, Xcode 26.6, iOS 26.5 SDK): PASSED first try in 4m26s.
+    - Swift XCTest (run 51682106374): 16/16 passed in 38.369s (0 failures), including testAppleFoundationPlainStringSanitizerAndRefusalGuard (0.032s).
+    - Unsigned IPA Artifact: OpenPlaud-unsigned-ipa (2.5 MB) uploaded to GitHub Actions run 51682106374; NOT downloaded to local dist-ios/ per user request.
+    - GitHub Release v1.0.0 and origin/Windows_dev (1440a3145bfa6c54c18eb4810ae2460f337fb2fd) remain untouched.
