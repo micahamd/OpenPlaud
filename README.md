@@ -20,13 +20,13 @@
 
 OpenPlaud is an open-source, hardware-free alternative to subscription AI note takers. There is no proprietary pendant to carry, no cloud storage account required, and no audio uploaded anywhere unless you explicitly select a desktop cloud provider.
 
-Every core workflow—recording, background recovery, speech-to-text, spectrogram generation, splitting/stitching, and transcript polishing—runs completely offline on iPhone (iOS 26+) and locally on Windows.
+Audio recording, background recovery, speech-to-text, spectrogram generation, splitting/stitching, and transcript polishing runs completely offline on iPhone (iOS 26+) and locally on Windows (see 'Windows_dev' branch).
 
 ## Screenshots
 
 ### Desktop Reading-First Workspace (Light Theme)
 ![OpenPlaud Desktop Workspace](docs/screenshots/desktop-workspace.png)
-*Reading-first workspace with audio scrubber, polished transcript, and floating Polish with AI control.*
+*Reading-first workspace with audio scrubber, polished transcript, and floating "Polish with AI" control.*
 
 ### Bidirectional Spectrogram & Word-Level Split Editor
 ![OpenPlaud Desktop Spectrogram Split](docs/screenshots/desktop-spectrogram-split.png)
@@ -52,13 +52,13 @@ Every core workflow—recording, background recovery, speech-to-text, spectrogra
 
 ## Key Features
 
-- **One-Handed Mobile Recording Dock:** Centered 68 px Record/Stop dock with Pause/Resume that stays docked across live transcription on mobile.
+- **One-Handed Mobile Recording Dock:** Centered Record/Stop dock with Pause/Resume that stays docked across live transcription on mobile.
 - **Screen-Off & Background Recording on iOS:** Built-in `AVAudioSession` recovery for interruptions, route changes, engine resets, stall watchdog monitoring, and `completeUntilFirstUserAuthentication` file protection for active `.wav` captures.
 - **Continuous Recording Auto-Chunking:** Defaults to 8-minute chunks (configurable: Off / 5 min / 8 min / 10 min), automatically saving sequential `(Part 1)`, `(Part 2)` notes without dropping audio.
 - **Opt-In 30-Second Rolling RAM Privacy Buffer:** Keeps the most recent 30 seconds in volatile memory only until you tap **Save 30s**.
 - **iPhone Action Button Support:** Native `AppIntents` shortcuts for **Toggle OpenPlaud Recording** and **Save Last 30 Seconds in OpenPlaud**.
 - **Dual Offline English Speech-to-Text (iOS 26+):** Choose Apple `SpeechAnalyzer` (0 MB overhead) or pure-Swift Accelerate `Earlybird-29M` (17 MB on-demand download). Optional **Hybrid Uncertainty Cross-Check** re-checks `< 70%` Earlybird confidence spans using Apple `SpeechAnalyzer` before discarding audio.
-- **Non-Destructive "Polish with AI":** Uses Apple `FoundationModels` (~3B on-device) on iOS 26+, and Google Antigravity CLI, Local Ollama, or Deterministic Stub on Windows. Preserves immutable raw transcripts alongside manual edits, revision history, and the **Semantic Entity Diff Guard** (flags altered numbers, negations, and technical identifiers with one-tap **Restore Raw**).
+- **Non-Destructive "Polish with AI":** Uses Apple `FoundationModels` (~3B on-device) on iOS 26+, or Google Antigravity, Ollama, or Deterministic Stubs on Windows. Preserves immutable raw transcripts alongside manual edits, revision history, and the **Semantic Entity Diff Guard** (flags altered numbers, negations, and technical identifiers with one-tap **Restore Raw**).
 - **Bidirectional Word + 64-Bin Log-Mel Spectrogram (`OPSP v1`):** Split and smart-stitch notes precisely by word or spectrogram region—even after the raw `.wav` audio has been discarded.
 - **Auto-Discard Audio Policy (Default ON):** Permanently deletes raw `.wav` files after transcription and spectrogram generation while retaining the transcript and spectrogram. An irreversible bulk prune is also available from Library Refresh.
 - **Plaintext-Only Export:** One-click Copy, `.txt` download / native iOS Share Sheet, and custom SMTP email dispatch. SMTP passwords are stored exclusively in the iOS Keychain (iPhone) or `.env` (Windows).
