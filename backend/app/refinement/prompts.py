@@ -91,6 +91,7 @@ def build_cleanup_prompt(
         "- Do NOT call any tools, read files, or run shell commands.\n"
         "- Return only JSON matching the schema.\n"
         "- Preserve every input segment ID exactly once in the same order.\n"
+        "- Preserve any leading bracketed title markers such as [Title] unchanged.\n"
         "- Do NOT invent new facts or add commentary.\n\n"
         f"{dictionary_section}"
         f"INPUT SEGMENTS:\n{serialized}\n"

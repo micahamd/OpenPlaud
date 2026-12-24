@@ -24,6 +24,8 @@ export interface LibraryViewProps {
   selectedForStitch: string[];
   onToggleSelectMode: () => void;
   onToggleStitchItem: (id: string) => void;
+  onSelectAllStitch: () => void;
+  onDeselectAllStitch: () => void;
   onOpenStitchModal: () => void;
   autoDiscardAudio: boolean;
   isRefreshingStates: boolean;
@@ -63,6 +65,8 @@ export function LibraryView({
   selectedForStitch,
   onToggleSelectMode,
   onToggleStitchItem,
+  onSelectAllStitch,
+  onDeselectAllStitch,
   onOpenStitchModal,
   autoDiscardAudio,
   isRefreshingStates,
@@ -85,6 +89,10 @@ export function LibraryView({
   };
 
   const hasSearch = searchQuery.trim().length > 0;
+  const readyRecordings = recordings.filter((rec) => rec.status === "ready");
+  const allReadySelected =
+    readyRecordings.length > 0 &&
+    readyRecordings.every((rec) => selectedForStitch.includes(rec.id));
   const refreshTooltipText = autoDiscardAudio
     ? "Refresh recording states. Auto-discard is ON: permanently deletes retained audio from earlier recordings while keeping transcripts and spectrograms. This action cannot be reversed."
     : "Refresh recording states. Auto-discard is OFF (new recordings keep audio). Previously deleted audio cannot be restored.";
@@ -107,7 +115,7 @@ export function LibraryView({
 
           <button
             type="button"
-            className="btn btn-ghost btn-sm library-header-text-btn"
+            className="btn btn-ghost library-header-text-btn"
             onClick={handleImportClick}
             disabled={isImporting}
             title="Import audio file"
@@ -119,8 +127,8 @@ export function LibraryView({
             type="button"
             className={
               selectMode
-                ? "btn btn-primary btn-sm library-header-text-btn"
-                : "btn btn-ghost btn-sm library-header-text-btn"
+                ? "btn btn-primary library-header-text-btn"
+                : "btn btn-ghost library-header-text-btn"
             }
             onClick={onToggleSelectMode}
             aria-pressed={selectMode}
@@ -132,7 +140,7 @@ export function LibraryView({
           <span className="refresh-tooltip-wrap">
             <button
               type="button"
-              className="btn btn-ghost btn-icon btn-sm library-header-icon-btn"
+              className="btn btn-ghost btn-icon library-header-icon-btn"
               onClick={onRefreshStates}
               disabled={isRefreshingStates}
               aria-label="Refresh recording states"
@@ -140,8 +148,8 @@ export function LibraryView({
               title={refreshTooltipText}
             >
               <svg
-                width="14"
-                height="14"
+                width="18"
+                height="18"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -166,15 +174,15 @@ export function LibraryView({
 
           <button
             type="button"
-            className="btn btn-ghost btn-icon btn-sm library-header-icon-btn"
+            className="btn btn-ghost btn-icon library-header-icon-btn"
             onClick={onToggleTheme}
             aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
             title={theme === "dark" ? "Light" : "Dark"}
           >
             {theme === "dark" ? (
               <svg
-                width="15"
-                height="15"
+                width="19"
+                height="19"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -188,8 +196,8 @@ export function LibraryView({
               </svg>
             ) : (
               <svg
-                width="15"
-                height="15"
+                width="19"
+                height="19"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -205,14 +213,14 @@ export function LibraryView({
 
           <button
             type="button"
-            className="btn btn-ghost btn-icon btn-sm library-header-icon-btn"
+            className="btn btn-ghost btn-icon library-header-icon-btn"
             onClick={onOpenSettings}
             aria-label="Open settings"
             title="Settings"
           >
             <svg
-              width="15"
-              height="15"
+              width="19"
+              height="19"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
@@ -237,31 +245,15 @@ export function LibraryView({
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Search transcripts..."
             aria-label="Search transcripts"
-            style={hasSearch ? { paddingRight: 28 } : undefined}
+            style={hasSearch ? { paddingRight: 36 } : undefined}
           />
           {hasSearch && (
             <button
               type="button"
+              className="search-clear-btn"
               onClick={() => onSearchChange("")}
               aria-label="Clear search"
               title="Clear search"
-              style={{
-                position: "absolute",
-                right: 6,
-                width: 20,
-                height: 20,
-                border: "none",
-                borderRadius: "50%",
-                background: "transparent",
-                color: "var(--muted)",
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                fontSize: 15,
-                lineHeight: 1,
-                padding: 0,
-              }}
             >
               &times;
             </button>
@@ -269,19 +261,18 @@ export function LibraryView({
         </div>
 
         {selectMode && (
-          <div
-            style={{
-              fontSize: 12,
-              color: "var(--muted)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            <span>Select 2 or more ready recordings in order</span>
-            <span style={{ fontVariantNumeric: "tabular-nums" }}>
-              {selectedForStitch.length} selected
+          <div className="stitch-select-toolbar">
+            <span className="stitch-select-count">
+              {selectedForStitch.length} of {readyRecordings.length} selected
             </span>
+            <button
+              type="button"
+              className="btn stitch-select-all-btn"
+              disabled={readyRecordings.length === 0}
+              onClick={allReadySelected ? onDeselectAllStitch : onSelectAllStitch}
+            >
+              {allReadySelected ? "Deselect All" : "Select All"}
+            </button>
           </div>
         )}
       </div>

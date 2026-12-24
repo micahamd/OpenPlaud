@@ -936,6 +936,22 @@ class OpenPlaudService:
             )
         return cloned
 
+    @staticmethod
+    def _format_stitch_title_marker(title: str | None) -> str:
+        cleaned = " ".join(str(title or "").split())
+        return f"[{cleaned}]" if cleaned else ""
+
+    @staticmethod
+    def _prepend_marker_if_needed(text: str, marker: str) -> tuple[str, bool]:
+        if not marker:
+            return (text, False)
+        stripped = text.strip()
+        if not stripped:
+            return (text, False)
+        if stripped == marker or stripped.startswith(f"{marker} "):
+            return (stripped, True)
+        return (f"{marker} {stripped}", True)
+
     def split_recording(
         self,
         recording_id: str,
@@ -1477,10 +1493,34 @@ class OpenPlaudService:
                 active_providers.append(str(src_rev["provider"]))
                 src_active_map = dict(src_rev["segment_map"])
 
+            title_marker = self._format_stitch_title_marker(src_detail.get("title"))
+            raw_prefixed = False
+            active_prefixed = False
+
             for seg in src_detail["segments"]:
                 new_seg_id = str(uuid.uuid4())
                 s_start = max(tl_start, min(tl_end, int(seg["start_ms"]) + offset))
                 s_end = max(s_start, min(tl_end, int(seg["end_ms"]) + offset))
+                cloned_words = self._clone_words(seg.get("words", []), offset, s_start, s_end)
+                raw_text = str(seg["raw_text"])
+                if title_marker and not raw_prefixed and raw_text.strip():
+                    raw_text, applied = self._prepend_marker_if_needed(raw_text, title_marker)
+                    raw_prefixed = True
+                    if applied and cloned_words and cloned_words[0]["word"] != title_marker:
+                        for w in cloned_words:
+                            w["order_index"] += 1
+                        cloned_words.insert(
+                            0,
+                            {
+                                "id": str(uuid.uuid4()),
+                                "order_index": 0,
+                                "word": title_marker,
+                                "start_ms": s_start,
+                                "end_ms": s_start,
+                                "confidence": 1.0,
+                                "timing_source": cloned_words[0]["timing_source"],
+                            },
+                        )
                 merged_segments.append(
                     {
                         "id": new_seg_id,
@@ -1488,12 +1528,16 @@ class OpenPlaudService:
                         "order_index": len(merged_segments),
                         "start_ms": s_start,
                         "end_ms": s_end,
-                        "raw_text": seg["raw_text"],
+                        "raw_text": raw_text,
                         "pause_before_ms": 0,
-                        "words": self._clone_words(seg.get("words", []), offset, s_start, s_end),
+                        "words": cloned_words,
                     }
                 )
-                merged_active_map[new_seg_id] = src_active_map.get(seg["id"], seg["raw_text"])
+                active_text = str(src_active_map.get(seg["id"], seg["raw_text"]))
+                if title_marker and not active_prefixed and active_text.strip():
+                    active_text, _ = self._prepend_marker_if_needed(active_text, title_marker)
+                    active_prefixed = True
+                merged_active_map[new_seg_id] = active_text
 
         self._recompute_pauses(merged_segments)
 

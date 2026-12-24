@@ -121,8 +121,8 @@ export function AudioPlayerBar({
       >
         {isPlaying ? (
           <svg
-            width="14"
-            height="14"
+            width="17"
+            height="17"
             viewBox="0 0 16 16"
             fill="currentColor"
             aria-hidden="true"
@@ -132,8 +132,8 @@ export function AudioPlayerBar({
           </svg>
         ) : (
           <svg
-            width="14"
-            height="14"
+            width="17"
+            height="17"
             viewBox="0 0 16 16"
             fill="currentColor"
             aria-hidden="true"

@@ -45,8 +45,8 @@ function serializePersonalDictionary(terms: string[]): string {
 function RefreshIcon({ spinning }: { spinning: boolean }) {
   return (
     <svg
-      width="14"
-      height="14"
+      width="17"
+      height="17"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -731,7 +731,7 @@ function SettingsModalContent({
             )}
             <button
               type="button"
-              className="btn btn-ghost btn-icon btn-sm"
+              className="btn btn-ghost modal-close-btn"
               onClick={onClose}
               aria-label="Close settings"
             >
@@ -1177,7 +1177,7 @@ function SettingsModalContent({
                   </select>
                   <button
                     type="button"
-                    className="btn btn-icon btn-sm"
+                    className="btn btn-icon"
                     aria-label="Refresh Google models"
                     title="Refresh Google models"
                     disabled={googleModelsLoading}
@@ -1259,7 +1259,7 @@ function SettingsModalContent({
                   </select>
                   <button
                     type="button"
-                    className="btn btn-icon btn-sm"
+                    className="btn btn-icon"
                     aria-label="Refresh Ollama models"
                     title="Refresh Ollama models"
                     disabled={ollamaModelsLoading}

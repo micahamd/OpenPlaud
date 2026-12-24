@@ -1806,6 +1806,25 @@ final class OpenPlaudCoreService {
         }
     }
 
+    static func formatStitchTitleMarker(_ title: String) -> String {
+        let cleaned = title.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return cleaned.isEmpty ? "" : "[\(cleaned)]"
+    }
+
+    static func prependMarkerIfNeeded(_ text: String, marker: String) -> (text: String, applied: Bool) {
+        if marker.isEmpty {
+            return (text, false)
+        }
+        let stripped = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if stripped.isEmpty {
+            return (text, false)
+        }
+        if stripped == marker || stripped.hasPrefix("\(marker) ") {
+            return (stripped, true)
+        }
+        return ("\(marker) \(stripped)", true)
+    }
+
     private static func buildRevisionForPart(
         recordingId: String,
         partSegments: [TranscriptSegmentRecord],
@@ -2367,11 +2386,15 @@ final class OpenPlaudCoreService {
                 srcActiveMap = srcRev.segmentMap
             }
 
+            let titleMarker = Self.formatStitchTitleMarker(srcDetail.title)
+            var rawPrefixed = false
+            var activePrefixed = false
+
             for seg in srcDetail.segments {
                 let newSegId = newOpenPlaudID()
                 let sStart = max(tlStart, min(tlEnd, seg.startMs + offset))
                 let sEnd = max(sStart, min(tlEnd, seg.endMs + offset))
-                let words = Self.cloneWords(
+                var words = Self.cloneWords(
                     seg.words,
                     segmentId: newSegId,
                     recordingId: stitchedRecId,
@@ -2379,6 +2402,39 @@ final class OpenPlaudCoreService {
                     minMs: sStart,
                     maxMs: sEnd
                 )
+                var rawText = seg.rawText
+                if !titleMarker.isEmpty && !rawPrefixed && !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let prefixed = Self.prependMarkerIfNeeded(rawText, marker: titleMarker)
+                    rawText = prefixed.text
+                    rawPrefixed = true
+                    if prefixed.applied && !words.isEmpty && words[0].word != titleMarker {
+                        let shiftedWords: [TranscriptWordRecord] = words.map { word in
+                            TranscriptWordRecord(
+                                id: word.id,
+                                segmentId: word.segmentId,
+                                recordingId: word.recordingId,
+                                orderIndex: word.orderIndex + 1,
+                                word: word.word,
+                                startMs: word.startMs,
+                                endMs: word.endMs,
+                                confidence: word.confidence,
+                                timingSource: word.timingSource
+                            )
+                        }
+                        let markerWord = TranscriptWordRecord(
+                            id: newOpenPlaudID(),
+                            segmentId: newSegId,
+                            recordingId: stitchedRecId,
+                            orderIndex: 0,
+                            word: titleMarker,
+                            startMs: sStart,
+                            endMs: sStart,
+                            confidence: 1.0,
+                            timingSource: words[0].timingSource
+                        )
+                        words = [markerWord] + shiftedWords
+                    }
+                }
                 mergedSegments.append(TranscriptSegmentRecord(
                     id: newSegId,
                     recordingId: stitchedRecId,
@@ -2386,11 +2442,17 @@ final class OpenPlaudCoreService {
                     orderIndex: mergedSegments.count,
                     startMs: sStart,
                     endMs: sEnd,
-                    rawText: seg.rawText,
+                    rawText: rawText,
                     pauseBeforeMs: 0,
                     words: words
                 ))
-                mergedActiveMap[newSegId] = srcActiveMap[seg.id] ?? seg.rawText
+                var activeText = srcActiveMap[seg.id] ?? seg.rawText
+                if !titleMarker.isEmpty && !activePrefixed && !activeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let prefixedActive = Self.prependMarkerIfNeeded(activeText, marker: titleMarker)
+                    activeText = prefixedActive.text
+                    activePrefixed = true
+                }
+                mergedActiveMap[newSegId] = activeText
             }
         }
 

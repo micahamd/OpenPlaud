@@ -210,7 +210,7 @@ export function StitchModal({
           <h2 id="stitch-modal-title">Stitch Recordings</h2>
           <button
             type="button"
-            className="btn btn-ghost btn-icon btn-sm"
+            className="btn btn-ghost modal-close-btn"
             onClick={onClose}
             disabled={isSubmitting}
             aria-label="Close dialog"
@@ -375,7 +375,7 @@ export function StitchModal({
                       >
                         <button
                           type="button"
-                          className="btn btn-ghost btn-icon btn-sm"
+                          className="btn btn-ghost stitch-item-action-btn"
                           disabled={isSubmitting || idx === 0}
                           onClick={() => moveItem(idx, idx - 1)}
                           aria-label={`Move ${rec.title || "clip"} up`}
@@ -385,7 +385,7 @@ export function StitchModal({
                         </button>
                         <button
                           type="button"
-                          className="btn btn-ghost btn-icon btn-sm"
+                          className="btn btn-ghost stitch-item-action-btn"
                           disabled={isSubmitting || idx === items.length - 1}
                           onClick={() => moveItem(idx, idx + 1)}
                           aria-label={`Move ${rec.title || "clip"} down`}
@@ -395,7 +395,7 @@ export function StitchModal({
                         </button>
                         <button
                           type="button"
-                          className="btn btn-ghost btn-icon btn-sm"
+                          className="btn btn-ghost stitch-item-action-btn"
                           disabled={isSubmitting}
                           onClick={() => removeItem(idx)}
                           aria-label={`Remove ${rec.title || "clip"}`}

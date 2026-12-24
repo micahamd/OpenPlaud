@@ -8,13 +8,10 @@ from backend.app.refinement.guardrails import compute_retention_score
 _WHITESPACE_RE = re.compile(r"\s+")
 _I_CONTRACTION_RE = re.compile(r"\bi('(m|ve|ll|d))\b")
 _STANDALONE_I_RE = re.compile(r"(?<![A-Za-z0-9_'’])i(?![A-Za-z0-9_'’])")
+_LEADING_TITLE_MARKER_RE = re.compile(r"^(\[[^\[\]\r\n]+\])(?:\s+(.*))?$")
 
 
-def _clean_segment_text(text: str) -> str:
-    cleaned = _WHITESPACE_RE.sub(" ", text).strip()
-    if not cleaned:
-        return ""
-
+def _clean_body_text(cleaned: str) -> str:
     cleaned = _I_CONTRACTION_RE.sub(r"I\1", cleaned)
     cleaned = _STANDALONE_I_RE.sub("I", cleaned)
 
@@ -27,6 +24,22 @@ def _clean_segment_text(text: str) -> str:
         cleaned = f"{cleaned}."
 
     return cleaned
+
+
+def _clean_segment_text(text: str) -> str:
+    cleaned = _WHITESPACE_RE.sub(" ", text).strip()
+    if not cleaned:
+        return ""
+
+    marker_match = _LEADING_TITLE_MARKER_RE.match(cleaned)
+    if marker_match is not None:
+        marker = marker_match.group(1)
+        body = (marker_match.group(2) or "").strip()
+        if not body:
+            return marker
+        return f"{marker} {_clean_body_text(body)}"
+
+    return _clean_body_text(cleaned)
 
 
 class DeterministicStubRefinementProvider(RefinementProvider):

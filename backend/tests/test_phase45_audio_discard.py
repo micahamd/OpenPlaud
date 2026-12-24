@@ -13,6 +13,7 @@ from backend.app.audio.spectrogram import load_spectrogram
 from backend.app.config import Settings
 from backend.app.db.repository import RecordingRepository
 from backend.app.main import create_app
+from backend.app.services import OpenPlaudService
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 MEANDERING_WAV = FIXTURES_DIR / "meandering_sample.wav"
@@ -174,6 +175,10 @@ def test_spectrogram_only_split_and_stitch_and_mixed_stitch(tmp_path: Path) -> N
 
         part2_first = part2["segments"][0]["raw_text"]
         part1_first = part1["segments"][0]["raw_text"]
+        idx_marker_p2 = stitched["raw_text"].find("[split_2: Spec Note] ")
+        idx_marker_p1 = stitched["raw_text"].find("[split_1: Spec Note] ")
+        assert idx_marker_p2 != -1 and idx_marker_p1 != -1
+        assert idx_marker_p2 < idx_marker_p1
         idx_p2 = stitched["raw_text"].find(part2_first)
         idx_p1 = stitched["raw_text"].find(part1_first)
         assert idx_p2 != -1 and idx_p1 != -1
@@ -208,9 +213,9 @@ def test_spectrogram_only_split_and_stitch_and_mixed_stitch(tmp_path: Path) -> N
         assert [c["source_recording_id"] for c in mixed["clips"]] == [retained["id"], part1["id"]]
         assert mixed["clips"][0]["timeline_end_ms"] < mixed["clips"][1]["timeline_start_ms"]
         assert len(mixed["segments"]) == len(retained["segments"]) + len(part1["segments"])
-        assert mixed["segments"][0]["raw_text"] == retained_first
-        assert mixed["segments"][len(retained["segments"])]["raw_text"] == part1_first
-        assert mixed["raw_text"].startswith(retained_first)
+        assert mixed["segments"][0]["raw_text"] == f"[{retained['title']}] {retained_first}"
+        assert mixed["segments"][len(retained["segments"])]["raw_text"] == f"[{part1['title']}] {part1_first}"
+        assert mixed["raw_text"].startswith(f"[{retained['title']}] {retained_first}")
         for seg in part1["segments"]:
             assert seg["raw_text"] in mixed["raw_text"]
 
@@ -323,3 +328,123 @@ def test_idempotent_sqlite_migration_from_legacy_schema(tmp_path: Path) -> None:
 
     assert "audio_discarded" in asset_cols
     assert "spectrogram_path" in rec_cols
+
+
+def test_stitch_retains_recording_titles_in_raw_words_revisions_and_polish(tmp_path: Path) -> None:
+    app = create_app(Settings(data_dir=tmp_path, _env_file=None))
+    with TestClient(app) as client:
+        r1 = _import_wav(client, MEANDERING_WAV, title="Initial One", engine="earlybird")
+        r2 = _import_wav(client, PHRASE1_WAV, title="Initial Two", engine="earlybird")
+
+        p1 = client.patch(f"/api/recordings/{r1['id']}", json={"title": "R1"})
+        assert p1.status_code == 200, p1.text
+        r1 = p1.json()
+        p2 = client.patch(f"/api/recordings/{r2['id']}", json={"title": "R2"})
+        assert p2.status_code == 200, p2.text
+        r2 = p2.json()
+
+        r_stitch = client.post(
+            "/api/recordings/stitch",
+            json={"recording_ids": [r1["id"], r2["id"]]},
+        )
+        assert r_stitch.status_code == 200, r_stitch.text
+        stitched = r_stitch.json()
+        stitched_id = stitched["id"]
+
+        _assert_coherent_segments_and_words(stitched)
+        assert stitched["raw_text"].startswith("[R1] ")
+        idx_r1 = stitched["raw_text"].find("[R1] ")
+        idx_r2 = stitched["raw_text"].find("[R2] ")
+        assert idx_r1 == 0 and idx_r2 > idx_r1
+
+        first_seg = stitched["segments"][0]
+        assert first_seg["words"][0]["word"] == "[R1]"
+        assert first_seg["words"][0]["order_index"] == 0
+        assert (
+            first_seg["words"][0]["start_ms"]
+            == first_seg["words"][0]["end_ms"]
+            == first_seg["start_ms"]
+        )
+
+        r1_seg_count = len(r1["segments"])
+        for seg in stitched["segments"][1:r1_seg_count]:
+            assert not seg["raw_text"].startswith("[R1]")
+
+        r2_first_seg = stitched["segments"][r1_seg_count]
+        assert r2_first_seg["raw_text"].startswith("[R2] ")
+        assert r2_first_seg["words"][0]["word"] == "[R2]"
+
+        # Stub polish preserves leading markers verbatim and capitalizes following speech.
+        r_refine = client.post(
+            f"/api/recordings/{stitched_id}/refine",
+            json={"provider": "stub"},
+        )
+        assert r_refine.status_code == 200, r_refine.text
+        refined = r_refine.json()
+        active_rev = refined["active_revision"]
+        assert active_rev is not None
+        refined_r1_text = active_rev["segment_map"][refined["segments"][0]["id"]]
+        refined_r2_text = active_rev["segment_map"][refined["segments"][r1_seg_count]["id"]]
+        assert refined_r1_text.startswith("[R1] ")
+        assert refined_r2_text.startswith("[R2] ")
+        r1_after_marker = refined_r1_text[len("[R1] ") :]
+        r2_after_marker = refined_r2_text[len("[R2] ") :]
+        first_alpha_r1 = next(ch for ch in r1_after_marker if ch.isalpha())
+        first_alpha_r2 = next(ch for ch in r2_after_marker if ch.isalpha())
+        assert first_alpha_r1.isupper()
+        assert first_alpha_r2.isupper()
+
+        # Plaintext export includes both markers.
+        r_export = client.get(f"/api/recordings/{stitched_id}/export/txt")
+        assert r_export.status_code == 200, r_export.text
+        assert "[R1]" in r_export.text
+        assert "[R2]" in r_export.text
+
+        # Manual edits on R1 and R2 carried over on stitch preserve markers with high retention.
+        r1_first_id = r1["segments"][0]["id"]
+        r2_first_id = r2["segments"][0]["id"]
+        e1 = client.post(
+            f"/api/recordings/{r1['id']}/manual-edit",
+            json={"segment_edits": {r1_first_id: r1["segments"][0]["raw_text"]}},
+        )
+        assert e1.status_code == 200, e1.text
+        e2 = client.post(
+            f"/api/recordings/{r2['id']}/manual-edit",
+            json={"segment_edits": {r2_first_id: r2["segments"][0]["raw_text"]}},
+        )
+        assert e2.status_code == 200, e2.text
+
+        r_stitch2 = client.post(
+            "/api/recordings/stitch",
+            json={"recording_ids": [r1["id"], r2["id"]]},
+        )
+        assert r_stitch2.status_code == 200, r_stitch2.text
+        stitched2 = r_stitch2.json()
+        carryover = stitched2["active_revision"]
+        assert carryover is not None
+        assert carryover["segment_map"][stitched2["segments"][0]["id"]].startswith("[R1] ")
+        assert carryover["segment_map"][stitched2["segments"][r1_seg_count]["id"]].startswith("[R2] ")
+        assert carryover["retention_score"] >= 0.95
+
+        # No double-prefix when marker is already present.
+        assert OpenPlaudService._prepend_marker_if_needed("[R1] hello", "[R1]") == (
+            "[R1] hello",
+            True,
+        )
+        r_rename_dup = client.patch(f"/api/recordings/{r1['id']}", json={"title": "R1"})
+        assert r_rename_dup.status_code == 200, r_rename_dup.text
+        r_dup_edit = client.post(
+            f"/api/recordings/{r1['id']}/manual-edit",
+            json={"segment_edits": {r1_first_id: f"[R1] {r1['segments'][0]['raw_text']}"}},
+        )
+        assert r_dup_edit.status_code == 200, r_dup_edit.text
+        r_stitch_dup = client.post(
+            "/api/recordings/stitch",
+            json={"recording_ids": [r1["id"], r2["id"]]},
+        )
+        assert r_stitch_dup.status_code == 200, r_stitch_dup.text
+        dup_active = r_stitch_dup.json()["active_revision"]
+        assert dup_active is not None
+        dup_seg0_text = dup_active["segment_map"][r_stitch_dup.json()["segments"][0]["id"]]
+        assert dup_seg0_text.startswith("[R1] ")
+        assert not dup_seg0_text.startswith("[R1] [R1]")

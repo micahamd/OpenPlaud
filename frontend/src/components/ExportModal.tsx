@@ -292,7 +292,7 @@ function ExportModalContent({
           <h2 id="export-modal-title">Export Transcript</h2>
           <button
             type="button"
-            className="btn btn-ghost btn-icon btn-sm"
+            className="btn btn-ghost modal-close-btn"
             disabled={isSending}
             onClick={onClose}
             aria-label="Close export dialog"

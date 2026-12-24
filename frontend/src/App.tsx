@@ -83,6 +83,14 @@ function errorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function selectTitleInputAll(input: HTMLInputElement) {
+  try {
+    input.setSelectionRange(0, input.value.length);
+  } catch {
+    input.select();
+  }
+}
+
 function App() {
   const [theme, setTheme] = useState<Theme>(readInitialTheme);
   const [mobileView, setMobileView] = useState<MobileView>("library");
@@ -170,6 +178,9 @@ function App() {
   const previewTimerRef = useRef<number | null>(null);
   const previewMetaHandlerRef = useRef<(() => void) | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const titleMouseUpGuardRef = useRef(false);
+  const titleAutoSelectPendingRef = useRef(false);
+  const titleSelectTimerRef = useRef<number | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
 
@@ -264,6 +275,11 @@ function App() {
         window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = null;
       }
+      if (titleSelectTimerRef.current !== null) {
+        window.clearTimeout(titleSelectTimerRef.current);
+        titleSelectTimerRef.current = null;
+      }
+      titleAutoSelectPendingRef.current = false;
     };
   }, [closeWs, clearPoll, cancelPreview]);
 
@@ -1033,6 +1049,14 @@ function App() {
   );
 
   // Title inline editing
+  const cancelTitleAutoSelect = useCallback(() => {
+    if (titleSelectTimerRef.current !== null) {
+      window.clearTimeout(titleSelectTimerRef.current);
+      titleSelectTimerRef.current = null;
+    }
+    titleAutoSelectPendingRef.current = false;
+  }, []);
+
   const handleSaveTitle = useCallback(async () => {
     const rec = selectedRecording;
     if (!rec) return;
@@ -1490,6 +1514,14 @@ function App() {
   );
 
   // Stitch flow
+  const readyVisibleIds = useMemo(() => {
+    return recordings
+      .filter((rec) => rec.status === "ready")
+      .reverse()
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .map((rec) => rec.id);
+  }, [recordings]);
+
   const handleToggleSelectMode = useCallback(() => {
     setSelectMode((prev) => {
       if (prev) {
@@ -1504,6 +1536,25 @@ function App() {
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     );
   }, []);
+
+  const handleSelectAllForStitch = useCallback(() => {
+    setSelectedForStitch((prev) => {
+      const existing = new Set(prev);
+      const next = [...prev];
+      for (const id of readyVisibleIds) {
+        if (!existing.has(id)) {
+          existing.add(id);
+          next.push(id);
+        }
+      }
+      return next;
+    });
+  }, [readyVisibleIds]);
+
+  const handleDeselectAllForStitch = useCallback(() => {
+    const visibleSet = new Set(readyVisibleIds);
+    setSelectedForStitch((prev) => prev.filter((id) => !visibleSet.has(id)));
+  }, [readyVisibleIds]);
 
   const handleOpenStitchModal = useCallback(() => {
     setStitchError(null);
@@ -1741,6 +1792,8 @@ function App() {
         selectedForStitch={selectedForStitch}
         onToggleSelectMode={handleToggleSelectMode}
         onToggleStitchItem={handleToggleStitchItem}
+        onSelectAllStitch={handleSelectAllForStitch}
+        onDeselectAllStitch={handleDeselectAllForStitch}
         onOpenStitchModal={handleOpenStitchModal}
         autoDiscardAudio={settings?.auto_discard_audio ?? true}
         isRefreshingStates={isRefreshingStates}
@@ -1772,13 +1825,13 @@ function App() {
               <div className="workspace-title-group">
                 <button
                   type="button"
-                  className="btn btn-ghost btn-icon btn-sm mobile-back-btn"
+                  className="btn btn-ghost btn-icon mobile-back-btn"
                   aria-label="Back to library"
                   onClick={() => setMobileView("library")}
                 >
                   <svg
-                    width="16"
-                    height="16"
+                    width="20"
+                    height="20"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
@@ -1794,14 +1847,54 @@ function App() {
                 <input
                   ref={titleInputRef}
                   type="text"
+                  enterKeyHint="done"
                   className="note-title-input"
                   value={titleDraft}
                   aria-label="Recording title"
-                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onPointerDown={(e) => {
+                    if (document.activeElement === e.currentTarget) {
+                      cancelTitleAutoSelect();
+                      titleMouseUpGuardRef.current = false;
+                    }
+                  }}
+                  onFocus={(e) => {
+                    const input = e.currentTarget;
+                    titleMouseUpGuardRef.current = true;
+                    titleAutoSelectPendingRef.current = true;
+                    selectTitleInputAll(input);
+                    if (titleSelectTimerRef.current !== null) {
+                      window.clearTimeout(titleSelectTimerRef.current);
+                    }
+                    titleSelectTimerRef.current = window.setTimeout(() => {
+                      titleSelectTimerRef.current = null;
+                      if (
+                        titleAutoSelectPendingRef.current &&
+                        document.activeElement === input
+                      ) {
+                        selectTitleInputAll(input);
+                      }
+                      titleAutoSelectPendingRef.current = false;
+                    }, 50);
+                  }}
+                  onMouseUp={(e) => {
+                    if (titleMouseUpGuardRef.current) {
+                      e.preventDefault();
+                      titleMouseUpGuardRef.current = false;
+                    }
+                  }}
+                  onChange={(e) => {
+                    cancelTitleAutoSelect();
+                    setTitleDraft(e.target.value);
+                  }}
                   onBlur={() => {
+                    cancelTitleAutoSelect();
+                    titleMouseUpGuardRef.current = false;
                     void handleSaveTitle();
                   }}
-                  onKeyDown={handleTitleKeyDown}
+                  onKeyDown={(e) => {
+                    cancelTitleAutoSelect();
+                    handleTitleKeyDown(e);
+                  }}
                 />
               </div>
 
@@ -1845,7 +1938,7 @@ function App() {
                   <div className="workspace-action-buttons">
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="btn"
                       onClick={() => {
                         void handleCopyVisibleTranscript();
                       }}
@@ -1854,7 +1947,7 @@ function App() {
                     </button>
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="btn"
                       onClick={() => {
                         setMoreMenuOpen(false);
                         setExportOpen(true);
@@ -1864,7 +1957,7 @@ function App() {
                     </button>
                     <button
                       type="button"
-                      className={`btn btn-sm${isEditing ? " btn-primary" : ""}`}
+                      className={`btn${isEditing ? " btn-primary" : ""}`}
                       onClick={() => {
                         setSplitMode(false);
                         setIsEditing((prev) => !prev);
@@ -1882,15 +1975,15 @@ function App() {
                 >
                   <button
                     type="button"
-                    className="btn btn-ghost btn-icon btn-sm"
+                    className="btn btn-ghost btn-icon workspace-more-btn"
                     aria-label="More actions"
                     aria-haspopup="menu"
                     aria-expanded={moreMenuOpen}
                     onClick={() => setMoreMenuOpen((prev) => !prev)}
                   >
                     <svg
-                      width="16"
-                      height="16"
+                      width="20"
+                      height="20"
                       viewBox="0 0 24 24"
                       fill="currentColor"
                       aria-hidden="true"
@@ -2218,18 +2311,9 @@ function App() {
             <span>{toast.message}</span>
             <button
               type="button"
+              className="toast-dismiss-btn"
               onClick={dismissToast}
               aria-label="Dismiss notification"
-              style={{
-                border: "none",
-                background: "transparent",
-                color: "inherit",
-                cursor: "pointer",
-                fontSize: 16,
-                lineHeight: 1,
-                padding: 0,
-                opacity: 0.85,
-              }}
             >
               &times;
             </button>

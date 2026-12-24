@@ -1294,4 +1294,193 @@ final class OpenPlaudNativeTests: XCTestCase {
         XCTAssertEqual(cleared["personal_dictionary"] as? String, "")
         XCTAssertTrue(reloaded.personalDictionaryTerms.isEmpty)
     }
+
+    // MARK: - 15. Stitch Retains Recording Titles in Raw, Words, Revisions & Polish
+
+    func testStitchRetainsRecordingTitlesInRawWordsRevisionsAndPolish() async throws {
+        let core = try OpenPlaudCoreService(
+            baseURL: tempDir.appendingPathComponent("stitch_titles_test"),
+            userDefaults: userDefaults,
+            keychain: keychain
+        )
+
+        // Seed R1 with 2 segments and words.
+        let r1Summary = try core.db.createRecording(
+            title: "R1",
+            transcriptionEngine: "apple_speech",
+            status: "transcribing"
+        )
+        let r1AssetId = newOpenPlaudID()
+        let r1WavURL = core.audioDir.appendingPathComponent("\(r1AssetId).wav")
+        let r1SpecURL = core.spectrogramDir.appendingPathComponent("\(r1AssetId).spec")
+        let r1WavInfo = try makeSineBurstWav(url: r1WavURL)
+        _ = try SpectrogramDSP.computeSpectrogram(wavURL: r1WavURL, outSpecURL: r1SpecURL)
+        let r1Asset = try core.db.createAudioAsset(
+            id: r1AssetId,
+            filePath: r1WavInfo.filePath,
+            durationMs: r1WavInfo.durationMs,
+            sha256: r1WavInfo.sha256,
+            sampleRate: r1WavInfo.sampleRate,
+            channels: r1WavInfo.channels,
+            audioDiscarded: false
+        )
+        let r1ClipId = newOpenPlaudID()
+        let r1Seg0Id = newOpenPlaudID()
+        let r1Seg1Id = newOpenPlaudID()
+        let r1Seg0Words: [TranscriptWordRecord] = [
+            TranscriptWordRecord(
+                id: newOpenPlaudID(),
+                segmentId: r1Seg0Id,
+                recordingId: r1Summary.id,
+                orderIndex: 0,
+                word: "hello",
+                startMs: 250,
+                endMs: 500,
+                confidence: 0.99,
+                timingSource: "earlybird_stream"
+            ),
+            TranscriptWordRecord(
+                id: newOpenPlaudID(),
+                segmentId: r1Seg0Id,
+                recordingId: r1Summary.id,
+                orderIndex: 1,
+                word: "world",
+                startMs: 500,
+                endMs: 750,
+                confidence: 0.99,
+                timingSource: "earlybird_stream"
+            )
+        ]
+        let r1Seg1Words: [TranscriptWordRecord] = [
+            TranscriptWordRecord(
+                id: newOpenPlaudID(),
+                segmentId: r1Seg1Id,
+                recordingId: r1Summary.id,
+                orderIndex: 0,
+                word: "second",
+                startMs: 1250,
+                endMs: 1500,
+                confidence: 0.99,
+                timingSource: "earlybird_stream"
+            ),
+            TranscriptWordRecord(
+                id: newOpenPlaudID(),
+                segmentId: r1Seg1Id,
+                recordingId: r1Summary.id,
+                orderIndex: 1,
+                word: "part",
+                startMs: 1500,
+                endMs: 1750,
+                confidence: 0.99,
+                timingSource: "earlybird_stream"
+            )
+        ]
+        try core.db.saveTranscriptionAtomic(
+            recordingId: r1Summary.id,
+            audioAsset: r1Asset,
+            clips: [
+                RecordingClipRecord(
+                    id: r1ClipId,
+                    recordingId: r1Summary.id,
+                    orderIndex: 0,
+                    sourceAssetId: r1Asset.id,
+                    sourceStartMs: 0,
+                    sourceEndMs: r1WavInfo.durationMs,
+                    timelineStartMs: 0,
+                    timelineEndMs: r1WavInfo.durationMs,
+                    sourceRecordingId: nil
+                )
+            ],
+            segments: [
+                TranscriptSegmentRecord(
+                    id: r1Seg0Id,
+                    recordingId: r1Summary.id,
+                    clipId: r1ClipId,
+                    orderIndex: 0,
+                    startMs: 250,
+                    endMs: 750,
+                    rawText: "hello world",
+                    pauseBeforeMs: 250,
+                    words: r1Seg0Words
+                ),
+                TranscriptSegmentRecord(
+                    id: r1Seg1Id,
+                    recordingId: r1Summary.id,
+                    clipId: r1ClipId,
+                    orderIndex: 1,
+                    startMs: 1250,
+                    endMs: 1750,
+                    rawText: "second part",
+                    pauseBeforeMs: 500,
+                    words: r1Seg1Words
+                )
+            ],
+            engine: "apple_speech",
+            spectrogramPath: r1SpecURL.path
+        )
+        let r1 = try core.getRecordingDetail(id: r1Summary.id)
+
+        // Seed R2 with 1 segment and apply a manual edit so carryover revision is tested.
+        let r2Seeded = try seedReadyRecording(
+            core: core,
+            title: "R2",
+            text: "um i think this works"
+        )
+        let r2SegId = try XCTUnwrap(r2Seeded.segments.first?.id)
+        let r2 = try core.manualEdit(
+            id: r2Seeded.id,
+            segmentEdits: [r2SegId: "I think this works."]
+        )
+
+        let stitched = try core.stitchRecordings(recordingIds: [r1.id, r2.id])
+
+        XCTAssertTrue(stitched.rawText.hasPrefix("[R1] "))
+        let r1Range = try XCTUnwrap(stitched.rawText.range(of: "[R1] "))
+        let r2Range = try XCTUnwrap(stitched.rawText.range(of: "[R2] "))
+        XCTAssertLessThan(r1Range.lowerBound, r2Range.lowerBound)
+
+        XCTAssertEqual(stitched.segments.count, 3)
+        XCTAssertTrue(stitched.segments[0].rawText.hasPrefix("[R1] "))
+        XCTAssertFalse(stitched.segments[1].rawText.hasPrefix("[R1]"))
+        XCTAssertTrue(stitched.segments[2].rawText.hasPrefix("[R2] "))
+
+        let seg0FirstWord = try XCTUnwrap(stitched.segments[0].words.first)
+        XCTAssertEqual(seg0FirstWord.word, "[R1]")
+        XCTAssertEqual(seg0FirstWord.orderIndex, 0)
+        XCTAssertEqual(seg0FirstWord.startMs, stitched.segments[0].startMs)
+        XCTAssertEqual(seg0FirstWord.endMs, stitched.segments[0].startMs)
+        XCTAssertEqual(stitched.segments[0].words[1].orderIndex, 1)
+        XCTAssertEqual(stitched.segments[2].words.first?.word, "[R2]")
+
+        let carryoverRev = try XCTUnwrap(stitched.activeRevision)
+        XCTAssertTrue(carryoverRev.fullRefinedText.contains("[R1] "))
+        XCTAssertTrue(carryoverRev.fullRefinedText.contains("[R2] "))
+        XCTAssertGreaterThanOrEqual(carryoverRev.retentionScore, 0.95)
+
+        let stubInputs = stitched.segments.map { SegmentInputItem(id: $0.id, text: $0.rawText) }
+        let polished = try await StubRefinementProvider().refine(segments: stubInputs)
+        XCTAssertEqual(polished.segmentMap[stitched.segments[0].id], "[R1] Hello world.")
+        XCTAssertEqual(polished.segmentMap[stitched.segments[1].id], "Second part.")
+        XCTAssertEqual(polished.segmentMap[stitched.segments[2].id], "[R2] I think this works.")
+
+        let exportedRaw = ExportService.formatRecordingPlaintext(
+            stitched,
+            version: "raw",
+            includeTimestamps: false
+        )
+        XCTAssertTrue(exportedRaw.contains("[R1]"))
+        XCTAssertTrue(exportedRaw.contains("[R2]"))
+
+        let noDouble = OpenPlaudCoreService.prependMarkerIfNeeded("[R1] hello", marker: "[R1]")
+        XCTAssertEqual(noDouble.text, "[R1] hello")
+        XCTAssertTrue(noDouble.applied)
+        XCTAssertFalse(noDouble.text.hasPrefix("[R1] [R1]"))
+
+        let instructions = AppleFoundationRefinementProvider.buildInstructions(customTerms: [])
+        XCTAssertTrue(instructions.contains("bracketed title markers"))
+
+        let splitMarker = TextTitleMarkerHelper.splitLeadingTitleMarker("[My Note]  hello world")
+        XCTAssertEqual(splitMarker.marker, "[My Note]")
+        XCTAssertEqual(splitMarker.body, "hello world")
+    }
 }

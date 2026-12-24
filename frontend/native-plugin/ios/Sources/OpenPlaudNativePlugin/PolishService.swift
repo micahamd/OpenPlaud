@@ -88,6 +88,39 @@ enum RetentionGuardrail {
     }
 }
 
+enum TextTitleMarkerHelper {
+    static func splitLeadingTitleMarker(_ text: String) -> (marker: String?, body: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.first == "[" else {
+            return (nil, trimmed)
+        }
+
+        var idx = trimmed.index(after: trimmed.startIndex)
+        var closeIdx: String.Index?
+        while idx < trimmed.endIndex {
+            let ch = trimmed[idx]
+            if ch.isNewline || ch == "[" {
+                return (nil, trimmed)
+            }
+            if ch == "]" {
+                closeIdx = idx
+                break
+            }
+            idx = trimmed.index(after: idx)
+        }
+
+        guard let foundClose = closeIdx,
+              foundClose > trimmed.index(after: trimmed.startIndex) else {
+            return (nil, trimmed)
+        }
+
+        let marker = String(trimmed[...foundClose])
+        let afterClose = trimmed.index(after: foundClose)
+        let body = String(trimmed[afterClose...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (marker, body)
+    }
+}
+
 enum TextFillerCleaner {
     private static let fillerRegex = try! NSRegularExpression(
         pattern: #"\b(?:uhh?|umm?|hmm+|erm?)\b"#,
@@ -159,30 +192,33 @@ final class StubRefinementProvider: RefinementProviderProtocol {
     }
 
     private static func cleanSegmentText(_ text: String) -> String {
-        var cleaned = TextFillerCleaner.stripFillers(text)
+        let (marker, body) = TextTitleMarkerHelper.splitLeadingTitleMarker(text)
+        var cleaned = TextFillerCleaner.stripFillers(body)
         let rWs = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
         cleaned = whitespaceRegex.stringByReplacingMatches(in: cleaned, options: [], range: rWs, withTemplate: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else {
-            return ""
+
+        if !cleaned.isEmpty {
+            let rContr = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+            cleaned = iContractionRegex.stringByReplacingMatches(in: cleaned, options: [], range: rContr, withTemplate: "I$1")
+
+            let rStandalone = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+            cleaned = standaloneIRegex.stringByReplacingMatches(in: cleaned, options: [], range: rStandalone, withTemplate: "I")
+
+            if let firstLetterIdx = cleaned.firstIndex(where: { $0.isLetter }) {
+                let upper = String(cleaned[firstLetterIdx]).uppercased()
+                let nextIdx = cleaned.index(after: firstLetterIdx)
+                cleaned.replaceSubrange(firstLetterIdx..<nextIdx, with: upper)
+            }
+
+            if let last = cleaned.last, !".!?".contains(last) {
+                cleaned.append(".")
+            }
         }
 
-        let rContr = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
-        cleaned = iContractionRegex.stringByReplacingMatches(in: cleaned, options: [], range: rContr, withTemplate: "I$1")
-
-        let rStandalone = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
-        cleaned = standaloneIRegex.stringByReplacingMatches(in: cleaned, options: [], range: rStandalone, withTemplate: "I")
-
-        if let firstLetterIdx = cleaned.firstIndex(where: { $0.isLetter }) {
-            let upper = String(cleaned[firstLetterIdx]).uppercased()
-            let nextIdx = cleaned.index(after: firstLetterIdx)
-            cleaned.replaceSubrange(firstLetterIdx..<nextIdx, with: upper)
+        if let marker = marker {
+            return cleaned.isEmpty ? marker : "\(marker) \(cleaned)"
         }
-
-        if let last = cleaned.last, !".!?".contains(last) {
-            cleaned.append(".")
-        }
-
         return cleaned
     }
 }
@@ -325,6 +361,7 @@ final class AppleFoundationRefinementProvider: RefinementProviderProtocol {
     static func buildInstructions(customTerms: [String]) -> String {
         var instructions = OpenPlaudConstants.polishPromptSummary
             + "\nDo not omit facts, names, numbers, or meaning. Return only the cleaned paragraph."
+            + "\nPreserve any leading bracketed title markers such as [Title] unchanged."
         if !customTerms.isEmpty {
             instructions += "\nPersonal dictionary (prefer these exact spellings for matching names, terms, or acronyms when clearly intended in context): "
                 + customTerms.joined(separator: ", ")
@@ -346,9 +383,23 @@ final class AppleFoundationRefinementProvider: RefinementProviderProtocol {
             var nonEmptyParts: [String] = []
 
             for segment in segments {
-                let chunks = Self.splitIntoSentenceChunks(segment.text, maxWordsPerChunk: 650)
+                let (marker, body) = TextTitleMarkerHelper.splitLeadingTitleMarker(segment.text)
+                if body.isEmpty {
+                    let finalText = marker ?? ""
+                    segmentMap[segment.id] = finalText
+                    if !finalText.isEmpty {
+                        nonEmptyParts.append(finalText)
+                    }
+                    continue
+                }
+
+                let chunks = Self.splitIntoSentenceChunks(body, maxWordsPerChunk: 650)
                 if chunks.isEmpty {
-                    segmentMap[segment.id] = ""
+                    let finalText = marker ?? ""
+                    segmentMap[segment.id] = finalText
+                    if !finalText.isEmpty {
+                        nonEmptyParts.append(finalText)
+                    }
                     continue
                 }
 
@@ -364,7 +415,15 @@ final class AppleFoundationRefinementProvider: RefinementProviderProtocol {
                     polishedChunks.append(candidate.isEmpty ? chunk : candidate)
                 }
 
-                let finalText = polishedChunks.joined(separator: " ")
+                let finalBody = polishedChunks.joined(separator: " ")
+                let finalText: String
+                if let marker = marker {
+                    finalText = (finalBody == marker || finalBody.hasPrefix("\(marker) "))
+                        ? finalBody
+                        : "\(marker) \(finalBody)"
+                } else {
+                    finalText = finalBody
+                }
                 segmentMap[segment.id] = finalText
                 nonEmptyParts.append(finalText)
             }
