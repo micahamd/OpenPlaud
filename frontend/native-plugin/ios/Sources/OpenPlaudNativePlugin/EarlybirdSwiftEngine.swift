@@ -1098,40 +1098,50 @@ final class EarlybirdSwiftEngine {
         )
         guard !vadSegments.isEmpty else { return [] }
 
-        let total = vadSegments.count
-        var results: [SegmentResultItem] = []
-        var prevEndMs = 0
+        var allWords: [WordResultItem] = []
+        let upperBoundMs = durationMs > 0 ? durationMs : Int.max
 
-        for (idx, seg) in vadSegments.enumerated() {
+        for seg in vadSegments {
             let chunk = Array(samples[seg.startSample..<seg.endSample])
             let durationSec = Double(chunk.count) / Double(config.sampleRate)
             if durationSec < 0.12 { continue }
 
             let (tokenIds, tokenProbs) = transcribeChunk(samples: chunk)
+            let clampedSegStart = max(0, min(upperBoundMs, seg.startMs))
+            let clampedSegEnd = max(clampedSegStart, min(upperBoundMs, seg.endMs))
             let words = tokenizer.groupTokensIntoWords(
                 ids: tokenIds,
                 probs: tokenProbs,
-                segStartMs: seg.startMs,
-                segEndMs: seg.endMs
+                segStartMs: clampedSegStart,
+                segEndMs: clampedSegEnd
             )
-            let text = words.map { $0.word }.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-            if text.isEmpty { continue }
-
-            let clampedEnd = durationMs > 0 ? min(durationMs, seg.endMs) : seg.endMs
-            let pauseBeforeMs = results.isEmpty ? seg.startMs : max(0, seg.startMs - prevEndMs)
-            let item = SegmentResultItem(
-                startMs: seg.startMs,
-                endMs: max(seg.startMs, clampedEnd),
-                text: text,
-                pauseBeforeMs: pauseBeforeMs,
-                words: words
-            )
-            prevEndMs = item.endMs
-            results.append(item)
-            progressCb?(idx, total, item)
+            if words.isEmpty { continue }
+            allWords.append(contentsOf: words)
         }
 
-        return results
+        guard let first = allWords.first, let last = allWords.last else {
+            return []
+        }
+
+        let startMs = max(0, min(upperBoundMs, first.startMs))
+        let endMs = max(startMs, min(upperBoundMs, last.endMs))
+        let unifiedText = allWords
+            .map { $0.word }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !unifiedText.isEmpty else {
+            return []
+        }
+
+        let unifiedSegment = SegmentResultItem(
+            startMs: startMs,
+            endMs: endMs,
+            text: unifiedText,
+            pauseBeforeMs: startMs,
+            words: allWords
+        )
+        progressCb?(0, 1, unifiedSegment)
+        return [unifiedSegment]
     }
 
     func transcribeChunk(samples: [Float]) -> (tokenIds: [Int], tokenProbs: [Float]) {

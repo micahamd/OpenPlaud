@@ -982,30 +982,6 @@ function App() {
     startFallbackPoll,
   ]);
 
-  const handleRestoreRawSegment = useCallback(
-    async (segId: string, rawText: string) => {
-      const rec = selectedRecording;
-      if (!rec || isSavingEdit) return;
-      setIsSavingEdit(true);
-      try {
-        const updated = await api.manualEdit(rec.id, { [segId]: rawText });
-        if (!mountedRef.current) return;
-        if (selectedIdRef.current === rec.id) {
-          setSelectedRecording(updated);
-        }
-        await refreshList();
-        showToast("Restored raw text for segment.", "info");
-      } catch (err) {
-        showToast(errorMessage(err, "Failed to restore raw segment."), "error");
-      } finally {
-        if (mountedRef.current) {
-          setIsSavingEdit(false);
-        }
-      }
-    },
-    [isSavingEdit, refreshList, selectedRecording, showToast],
-  );
-
   // File import
   const handleImportFile = useCallback(
     async (file: File) => {
@@ -2115,9 +2091,6 @@ function App() {
                   void handleRevertToRaw();
                 }}
                 onOpenSpectrogramAt={handleOpenSpectrogramAt}
-                onRestoreRawSegment={(segId, rawText) => {
-                  void handleRestoreRawSegment(segId, rawText);
-                }}
                 isSavingEdit={isSavingEdit}
               />
             </div>

@@ -1624,9 +1624,32 @@ final class OpenPlaudCoreService {
             }
         }
 
+        let isUnifiedLegacyEdit: Bool
+        if segments.count > 1, let firstSeg = segments.first,
+           let firstEdit = segmentEdits[firstSeg.id],
+           !firstEdit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            isUnifiedLegacyEdit = segments.dropFirst().allSatisfy { seg in
+                guard let val = segmentEdits[seg.id] else { return false }
+                return val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        } else {
+            isUnifiedLegacyEdit = false
+        }
+
+        let retentionInputs: [SegmentInputItem]
+        if isUnifiedLegacyEdit, let firstSeg = segments.first {
+            let fullRawText = segments
+                .map { $0.rawText.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            retentionInputs = [SegmentInputItem(id: firstSeg.id, text: fullRawText)]
+        } else {
+            retentionInputs = rawInputs
+        }
+
         let fullText = fullParts.joined(separator: "\n\n")
         let (retentionScore, flaggedIds) = RetentionGuardrail.computeRetentionScore(
-            rawSegments: rawInputs,
+            rawSegments: retentionInputs,
             refinedMap: segmentMap
         )
 

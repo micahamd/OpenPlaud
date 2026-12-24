@@ -1,14 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import type {
-  RecordingDetail,
-  TranscriptSegment,
-  TranscriptWord,
-} from "../api/types";
-import {
-  analyzeSemanticEntityChanges,
-  computeWordDiff,
-  type EntityDiffWarning,
-} from "../utils/diff";
+import type { RecordingDetail, TranscriptWord } from "../api/types";
+import { analyzeSemanticEntityChanges, computeWordDiff } from "../utils/diff";
 import { formatDuration } from "../utils/format";
 
 export interface LiveSegment {
@@ -43,7 +35,6 @@ export interface TranscriptViewProps {
   onSwitchToDiff: () => void;
   onRevertToRaw: () => void;
   onOpenSpectrogramAt?: (ms: number) => void;
-  onRestoreRawSegment?: (segId: string, rawText: string) => void;
   isSavingEdit: boolean;
 }
 
@@ -58,10 +49,21 @@ interface CutBoundary {
   nextWordText: string;
 }
 
+function joinSegmentTexts<T>(
+  segments: T[],
+  mapFn: (seg: T) => string,
+  sep: string,
+): string {
+  return segments
+    .map((seg) => mapFn(seg).trim())
+    .filter((text) => text.length > 0)
+    .join(sep);
+}
+
 function autoResizeTextarea(el: HTMLTextAreaElement | null) {
   if (!el) return;
   el.style.height = "auto";
-  el.style.height = `${Math.max(76, el.scrollHeight)}px`;
+  el.style.height = `${Math.max(240, el.scrollHeight)}px`;
 }
 
 function clampBoundaryMs(rawMs: number, durationMs: number): number {
@@ -87,41 +89,44 @@ export function TranscriptView({
   onSwitchToDiff,
   onRevertToRaw,
   onOpenSpectrogramAt,
-  onRestoreRawSegment,
   isSavingEdit,
 }: TranscriptViewProps) {
   const activeRevision = recording.active_revision;
-  const flaggedIds = useMemo(
-    () => new Set(activeRevision?.flagged_segment_ids ?? []),
-    [activeRevision],
+
+  const fullRawText = useMemo(
+    () => joinSegmentTexts(recording.segments, (s) => s.raw_text, " "),
+    [recording.segments],
   );
+
+  const fullRefinedText = useMemo(() => {
+    if (!activeRevision) return fullRawText;
+    const precomputed = activeRevision.full_refined_text.trim();
+    if (precomputed.length > 0) return precomputed;
+    return joinSegmentTexts(
+      recording.segments,
+      (s) => activeRevision.segment_map[s.id] ?? s.raw_text,
+      " ",
+    );
+  }, [activeRevision, fullRawText, recording.segments]);
+
+  const unifiedInitialEditText = activeRevision ? fullRefinedText : fullRawText;
 
   const editSessionKey = `${recording.id}:${activeRevision?.id ?? "raw"}:${isEditing ? "1" : "0"}`;
   const [draftState, setDraftState] = useState<{
     sessionKey: string;
-    values: Record<string, string>;
-  }>({ sessionKey: editSessionKey, values: {} });
-  const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+    text: string;
+  }>({ sessionKey: editSessionKey, text: unifiedInitialEditText });
+  const unifiedTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const drafts = useMemo<Record<string, string>>(() => {
-    const out: Record<string, string> = {};
-    const overrides =
-      draftState.sessionKey === editSessionKey ? draftState.values : null;
-    for (const seg of recording.segments) {
-      out[seg.id] =
-        overrides && Object.prototype.hasOwnProperty.call(overrides, seg.id)
-          ? overrides[seg.id]
-          : (activeRevision?.segment_map[seg.id] ?? seg.raw_text);
-    }
-    return out;
-  }, [recording.segments, activeRevision, draftState, editSessionKey]);
+  const unifiedDraft =
+    draftState.sessionKey === editSessionKey
+      ? draftState.text
+      : unifiedInitialEditText;
 
   useEffect(() => {
     if (!isEditing) return;
-    for (const seg of recording.segments) {
-      autoResizeTextarea(textareaRefs.current[seg.id] ?? null);
-    }
-  }, [isEditing, drafts, recording.segments]);
+    autoResizeTextarea(unifiedTextareaRef.current);
+  }, [isEditing, unifiedDraft]);
 
   const orderedWords = useMemo<OrderedWordEntry[]>(() => {
     const out: OrderedWordEntry[] = [];
@@ -132,6 +137,14 @@ export function TranscriptView({
     }
     return out;
   }, [recording.segments]);
+
+  const nonEmptyRawSegments = useMemo(
+    () =>
+      recording.segments.filter(
+        (seg) => seg.words.length > 0 || seg.raw_text.trim().length > 0,
+      ),
+    [recording.segments],
+  );
 
   const { wordIndexById, cutBoundaries, closestCutIndex } = useMemo(() => {
     const indexMap = new Map<string, number>();
@@ -165,23 +178,20 @@ export function TranscriptView({
     };
   }, [orderedWords, recording.total_duration_ms, splitMs]);
 
-  const paragraphs = useMemo<TranscriptSegment[][]>(() => {
-    const groups: TranscriptSegment[][] = [];
-    for (let idx = 0; idx < recording.segments.length; idx += 1) {
-      const seg = recording.segments[idx];
-      if (idx === 0 || seg.pause_before_ms >= 2500 || groups.length === 0) {
-        groups.push([seg]);
-      } else {
-        groups[groups.length - 1].push(seg);
-      }
-    }
-    return groups;
-  }, [recording.segments]);
-
   const sortedLiveSegments = useMemo(
     () => [...liveSegments].sort((a, b) => a.index - b.index),
     [liveSegments],
   );
+
+  const liveJoinedText = useMemo(
+    () => joinSegmentTexts(sortedLiveSegments, (s) => s.text, " "),
+    [sortedLiveSegments],
+  );
+
+  const unifiedDiffTokens = useMemo(() => {
+    if (viewMode !== "diff" || !activeRevision) return [];
+    return computeWordDiff(fullRawText, fullRefinedText);
+  }, [viewMode, activeRevision, fullRawText, fullRefinedText]);
 
   const showRetentionWarning =
     viewMode === "refined" &&
@@ -189,31 +199,22 @@ export function TranscriptView({
     (activeRevision.retention_score < 0.85 ||
       activeRevision.flagged_segment_ids.length > 0);
 
-  const entityWarningsBySegment = useMemo(() => {
-    const map = new Map<string, EntityDiffWarning[]>();
-    if (!activeRevision) return map;
-    for (const seg of recording.segments) {
-      const refinedText = activeRevision.segment_map[seg.id] ?? seg.raw_text;
-      const warnings = analyzeSemanticEntityChanges(seg.raw_text, refinedText);
-      if (warnings.length > 0) {
-        map.set(seg.id, warnings);
-      }
-    }
-    return map;
-  }, [activeRevision, recording.segments]);
+  const entityWarnings = useMemo(() => {
+    if (!activeRevision) return [];
+    return analyzeSemanticEntityChanges(fullRawText, fullRefinedText);
+  }, [activeRevision, fullRawText, fullRefinedText]);
 
   const canInspectSpectrogram = Boolean(
     onOpenSpectrogramAt && (recording.has_spectrogram || recording.has_audio),
   );
 
-  const renderEntityWarnings = (seg: TranscriptSegment) => {
-    const warnings = entityWarningsBySegment.get(seg.id);
-    if (!warnings || warnings.length === 0) return null;
+  const renderEntityWarnings = () => {
+    if (entityWarnings.length === 0) return null;
     return (
       <div className="entity-warn-row">
-        {warnings.map((w, idx) => (
+        {entityWarnings.map((w, idx) => (
           <span
-            key={`${seg.id}-ew-${w.kind}-${idx}`}
+            key={`ew-${w.kind}-${idx}`}
             className="entity-warn-chip"
             title={
               w.rawTokens.length > 0 || w.polishedTokens.length > 0
@@ -224,25 +225,23 @@ export function TranscriptView({
             {w.summary}
           </span>
         ))}
-        {onRestoreRawSegment && (
-          <button
-            type="button"
-            className="entity-action-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              onRestoreRawSegment(seg.id, seg.raw_text);
-            }}
-          >
-            Restore Raw
-          </button>
-        )}
+        <button
+          type="button"
+          className="entity-action-btn"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRevertToRaw();
+          }}
+        >
+          Restore Raw
+        </button>
         {canInspectSpectrogram && onOpenSpectrogramAt && (
           <button
             type="button"
             className="entity-action-btn"
             onClick={(e) => {
               e.stopPropagation();
-              onOpenSpectrogramAt(seg.start_ms);
+              onOpenSpectrogramAt(0);
             }}
           >
             Spectrogram
@@ -254,8 +253,14 @@ export function TranscriptView({
 
   const handleSubmitEdit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isSavingEdit) return;
-    void onSaveManualEdit(drafts);
+    if (isSavingEdit || recording.segments.length === 0) return;
+    const segmentEdits: Record<string, string> = {
+      [recording.segments[0].id]: unifiedDraft,
+    };
+    for (let i = 1; i < recording.segments.length; i += 1) {
+      segmentEdits[recording.segments[i].id] = "";
+    }
+    void onSaveManualEdit(segmentEdits);
   };
 
   if (recording.status === "recording") {
@@ -342,22 +347,13 @@ export function TranscriptView({
           </span>
         </div>
 
-        {sortedLiveSegments.length > 0 ? (
-          <div>
-            {sortedLiveSegments.map((seg) => (
-              <div key={`${seg.index}-${seg.start_ms}`} className="transcript-segment">
-                <div className="transcript-segment-header">
-                  <span className="segment-timestamp">
-                    {formatDuration(seg.start_ms)}
-                  </span>
-                </div>
-                <p style={{ margin: 0 }}>{seg.text}</p>
-              </div>
-            ))}
+        {liveJoinedText.length > 0 ? (
+          <div className="transcript-unified">
+            <p style={{ margin: 0 }}>{liveJoinedText}</p>
           </div>
         ) : (
           <p style={{ color: "var(--muted)", fontSize: 15 }}>
-            Preparing speech segments. Lines will appear here as they finish.
+            Preparing speech segments. Text will appear here as it finishes.
           </p>
         )}
       </div>
@@ -475,43 +471,20 @@ export function TranscriptView({
           No speech detected in this recording.
         </p>
       ) : isEditing ? (
-        <form onSubmit={handleSubmitEdit}>
-          {recording.segments.map((seg) => (
-            <div key={seg.id} className="transcript-segment">
-              <div className="transcript-segment-header">
-                <label
-                  htmlFor={`seg-edit-${seg.id}`}
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11.5,
-                    color: "var(--muted)",
-                  }}
-                >
-                  [{formatDuration(seg.start_ms)} - {formatDuration(seg.end_ms)}]
-                </label>
-              </div>
-              <textarea
-                id={`seg-edit-${seg.id}`}
-                ref={(el) => {
-                  textareaRefs.current[seg.id] = el;
-                }}
-                className="transcript-edit-textarea"
-                value={drafts[seg.id] ?? ""}
-                disabled={isSavingEdit}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setDraftState((prev) => ({
-                    sessionKey: editSessionKey,
-                    values: {
-                      ...(prev.sessionKey === editSessionKey ? prev.values : {}),
-                      [seg.id]: val,
-                    },
-                  }));
-                  autoResizeTextarea(e.currentTarget);
-                }}
-              />
-            </div>
-          ))}
+        <form onSubmit={handleSubmitEdit} className="transcript-unified">
+          <textarea
+            id="transcript-unified-edit"
+            ref={unifiedTextareaRef}
+            aria-label="Edit transcript"
+            className="transcript-edit-textarea transcript-edit-unified"
+            value={unifiedDraft}
+            disabled={isSavingEdit}
+            onChange={(e) => {
+              const val = e.target.value;
+              setDraftState({ sessionKey: editSessionKey, text: val });
+              autoResizeTextarea(e.currentTarget);
+            }}
+          />
 
           <div className="transcript-edit-actions">
             <button
@@ -533,55 +506,26 @@ export function TranscriptView({
         </form>
       ) : viewMode === "diff" ? (
         activeRevision ? (
-          <div>
-            {recording.segments.map((seg) => {
-              const refinedText = activeRevision.segment_map[seg.id] ?? seg.raw_text;
-              const tokens = computeWordDiff(seg.raw_text, refinedText);
-              const isFlagged = flaggedIds.has(seg.id);
-
-              return (
-                <div
-                  key={seg.id}
-                  className={`transcript-segment${isFlagged ? " flagged" : ""}`}
-                >
-                  <div className="transcript-segment-header">
-                    {hasAudio ? (
-                      <button
-                        type="button"
-                        className="segment-timestamp"
-                        onClick={() => onSeekAndPlay(seg.start_ms)}
-                      >
-                        {formatDuration(seg.start_ms)}
-                      </button>
+          <div className="transcript-unified">
+            <p style={{ margin: 0 }}>
+              {unifiedDiffTokens.length === 0 ? (
+                <span style={{ color: "var(--muted)" }}>(empty)</span>
+              ) : (
+                unifiedDiffTokens.map((tok, i) => (
+                  <Fragment key={`tok-${i}`}>
+                    {i > 0 && " "}
+                    {tok.type === "add" ? (
+                      <ins className="diff-add">{tok.text}</ins>
+                    ) : tok.type === "remove" ? (
+                      <del className="diff-remove">{tok.text}</del>
                     ) : (
-                      <span className="segment-timestamp no-audio">
-                        {formatDuration(seg.start_ms)}
-                      </span>
+                      <span>{tok.text}</span>
                     )}
-                    {isFlagged && <span className="pill pill-warn">Flagged</span>}
-                  </div>
-                    <p style={{ margin: 0 }}>
-                    {tokens.length === 0 ? (
-                      <span style={{ color: "var(--muted)" }}>(empty)</span>
-                    ) : (
-                      tokens.map((tok, i) => (
-                        <Fragment key={`${seg.id}-tok-${i}`}>
-                          {i > 0 && " "}
-                          {tok.type === "add" ? (
-                            <ins className="diff-add">{tok.text}</ins>
-                          ) : tok.type === "remove" ? (
-                            <del className="diff-remove">{tok.text}</del>
-                          ) : (
-                            <span>{tok.text}</span>
-                          )}
-                        </Fragment>
-                      ))
-                    )}
-                  </p>
-                  {renderEntityWarnings(seg)}
-                </div>
-              );
-            })}
+                  </Fragment>
+                ))
+              )}
+            </p>
+            {renderEntityWarnings()}
           </div>
         ) : (
           <div className="banner banner-info">
@@ -589,131 +533,77 @@ export function TranscriptView({
           </div>
         )
       ) : viewMode === "refined" && activeRevision ? (
-        <div>
-          {recording.segments.map((seg) => {
-            const text = activeRevision.segment_map[seg.id] ?? seg.raw_text;
-            const isActive =
-              currentTimeMs >= seg.start_ms && currentTimeMs < seg.end_ms;
-            const isFlagged = flaggedIds.has(seg.id);
-
-            return (
-              <div
-                key={seg.id}
-                className={`transcript-segment${isFlagged ? " flagged" : ""}`}
-                style={
-                  isActive
-                    ? {
-                        background: isFlagged ? "var(--warn-bg)" : "var(--accent-soft)",
-                      }
-                    : undefined
-                }
-                onClick={hasAudio ? () => onSeekAndPlay(seg.start_ms) : undefined}
-                role={hasAudio ? "button" : undefined}
-                tabIndex={hasAudio ? 0 : undefined}
-                onKeyDown={
-                  hasAudio
-                    ? (e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          onSeekAndPlay(seg.start_ms);
-                        }
-                      }
-                    : undefined
-                }
-              >
-                <div className="transcript-segment-header">
-                  <span className={`segment-timestamp${hasAudio ? "" : " no-audio"}`}>
-                    {formatDuration(seg.start_ms)}
-                  </span>
-                  {isFlagged && <span className="pill pill-warn">Flagged</span>}
-                </div>
-                <p style={{ margin: 0 }}>{text}</p>
-                {renderEntityWarnings(seg)}
-              </div>
-            );
-          })}
+        <div className="transcript-unified">
+          <p style={{ margin: 0, whiteSpace: "pre-wrap" }}>
+            {fullRefinedText.length > 0 ? (
+              fullRefinedText
+            ) : (
+              <span style={{ color: "var(--muted)" }}>(empty)</span>
+            )}
+          </p>
+          {renderEntityWarnings()}
         </div>
       ) : (
-        <div>
-          {paragraphs.map((group, pIdx) => {
-            const firstSeg = group[0];
-            return (
-              <div key={`para-${firstSeg.id}-${pIdx}`} className="transcript-segment">
-                <div className="transcript-segment-header">
-                  {hasAudio ? (
-                    <button
-                      type="button"
-                      className="segment-timestamp"
-                      onClick={() => onSeekAndPlay(firstSeg.start_ms)}
-                    >
-                      {formatDuration(firstSeg.start_ms)}
-                    </button>
-                  ) : (
-                    <span className="segment-timestamp no-audio">
-                      {formatDuration(firstSeg.start_ms)}
-                    </span>
-                  )}
-                </div>
+        <div className="transcript-unified">
+          <p style={{ margin: 0 }}>
+            {nonEmptyRawSegments.map((seg, sIdx) => {
+              const hasNextSeg = sIdx < nonEmptyRawSegments.length - 1;
+              if (seg.words.length > 0) {
+                return (
+                  <Fragment key={seg.id}>
+                    {seg.words.map((w, wIdx) => {
+                      const globalIdx = wordIndexById.get(w.id) ?? -1;
+                      const isWordActive =
+                        hasAudio &&
+                        currentTimeMs >= w.start_ms &&
+                        currentTimeMs < w.end_ms;
+                      const hasNextWordInSeg = wIdx < seg.words.length - 1;
+                      const hasNextWordGlobal =
+                        globalIdx >= 0 && globalIdx < orderedWords.length - 1;
+                      const isLowConfidence =
+                        w.confidence > 0 && w.confidence < 0.7;
 
-                <p style={{ margin: 0 }}>
-                  {group.map((seg, sIdx) => (
-                    <Fragment key={seg.id}>
-                      {seg.words.length > 0 ? (
-                        seg.words.map((w, wIdx) => {
-                          const globalIdx = wordIndexById.get(w.id) ?? -1;
-                          const isWordActive =
-                            hasAudio &&
-                            currentTimeMs >= w.start_ms &&
-                            currentTimeMs < w.end_ms;
-                          const hasNextWordInSameGroup =
-                            wIdx < seg.words.length - 1 || sIdx < group.length - 1;
-                          const hasNextWordGlobal =
-                            globalIdx >= 0 && globalIdx < orderedWords.length - 1;
-                          const isLowConfidence =
-                            w.confidence > 0 && w.confidence < 0.7;
-
-                          return (
-                            <Fragment key={w.id}>
-                              <span
-                                className={`transcript-word${hasAudio ? "" : " no-audio"}${isWordActive ? " active" : ""}${isLowConfidence ? " word-low-confidence" : ""}`}
-                                title={
-                                  isLowConfidence
-                                    ? `${Math.round(w.confidence * 100)}% confidence`
-                                    : undefined
-                                }
-                                onClick={
-                                  hasAudio ? () => onSeekAndPlay(w.start_ms) : undefined
-                                }
-                              >
-                                {w.word}
-                              </span>
-                              {splitMode && hasNextWordGlobal
-                                ? renderCutTarget(globalIdx)
-                                : hasNextWordInSameGroup
-                                  ? " "
-                                  : null}
-                            </Fragment>
-                          );
-                        })
-                      ) : (
-                        <>
+                      return (
+                        <Fragment key={w.id}>
                           <span
-                            className={`transcript-word${hasAudio ? "" : " no-audio"}`}
+                            className={`transcript-word${hasAudio ? "" : " no-audio"}${isWordActive ? " active" : ""}${isLowConfidence ? " word-low-confidence" : ""}`}
+                            title={
+                              isLowConfidence
+                                ? `${Math.round(w.confidence * 100)}% confidence`
+                                : undefined
+                            }
                             onClick={
-                              hasAudio ? () => onSeekAndPlay(seg.start_ms) : undefined
+                              hasAudio ? () => onSeekAndPlay(w.start_ms) : undefined
                             }
                           >
-                            {seg.raw_text}
+                            {w.word}
                           </span>
-                          {sIdx < group.length - 1 ? " " : null}
-                        </>
-                      )}
-                    </Fragment>
-                  ))}
-                </p>
-              </div>
-            );
-          })}
+                          {splitMode && hasNextWordGlobal
+                            ? renderCutTarget(globalIdx)
+                            : hasNextWordInSeg || hasNextSeg
+                              ? " "
+                              : null}
+                        </Fragment>
+                      );
+                    })}
+                  </Fragment>
+                );
+              }
+
+              const trimmed = seg.raw_text.trim();
+              return (
+                <Fragment key={seg.id}>
+                  <span
+                    className={`transcript-word${hasAudio ? "" : " no-audio"}`}
+                    onClick={hasAudio ? () => onSeekAndPlay(seg.start_ms) : undefined}
+                  >
+                    {trimmed}
+                  </span>
+                  {hasNextSeg ? " " : null}
+                </Fragment>
+              );
+            })}
+          </p>
         </div>
       )}
     </div>

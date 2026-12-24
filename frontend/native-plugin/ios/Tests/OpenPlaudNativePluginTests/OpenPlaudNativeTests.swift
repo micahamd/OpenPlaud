@@ -963,4 +963,80 @@ final class OpenPlaudNativeTests: XCTestCase {
         XCTAssertEqual(spans[0], HybridASRCoordinator.UncertainSpan(segmentIndex: 1, startMs: 600, endMs: 2200))
         XCTAssertEqual(spans[1], HybridASRCoordinator.UncertainSpan(segmentIndex: 1, startMs: 3800, endMs: 5000))
     }
+
+    // MARK: - 11. Long Pauses Merge Into Single Continuous Segment & Polish Chunking
+
+    func testLongPausesMergeIntoSingleContinuousSegment() {
+        let words = [
+            WordResultItem(word: "Opening", startMs: 0, endMs: 1000, confidence: 0.99, timingSource: "earlybird_stream"),
+            WordResultItem(word: "statement", startMs: 1000, endMs: 2000, confidence: 0.98, timingSource: "earlybird_stream"),
+            WordResultItem(word: "after", startMs: 7000, endMs: 8500, confidence: 0.97, timingSource: "earlybird_stream"),
+            WordResultItem(word: "pause", startMs: 8500, endMs: 9500, confidence: 0.96, timingSource: "earlybird_stream"),
+            WordResultItem(word: "closing", startMs: 17500, endMs: 18500, confidence: 0.95, timingSource: "earlybird_stream")
+        ]
+
+        let segments = SpeechService.groupWordsIntoSegments(words, durationMs: 20000)
+        XCTAssertEqual(segments.count, 1)
+        XCTAssertEqual(segments[0].startMs, 0)
+        XCTAssertEqual(segments[0].endMs, 18500)
+        XCTAssertEqual(segments[0].pauseBeforeMs, 0)
+        XCTAssertEqual(segments[0].words.count, words.count)
+        XCTAssertEqual(segments[0].words.first?.startMs, 0)
+        XCTAssertEqual(segments[0].words.last?.endMs, 18500)
+        XCTAssertEqual(segments[0].words, words)
+        XCTAssertEqual(segments[0].text, "Opening statement after pause closing")
+
+        // Short 20-word input returns 1 chunk equal to trimmed input.
+        let shortWords = (1...20).map { "word\($0)" }.joined(separator: " ")
+        let shortChunks = AppleFoundationRefinementProvider.splitIntoSentenceChunks("  \(shortWords)  ")
+        XCTAssertEqual(shortChunks, [shortWords])
+
+        // Long 1,500-word punctuated input stays <= 650 words per chunk with zero words dropped/duplicated.
+        var punctuatedSentences: [String] = []
+        var expectedPunctuatedWords: [String] = []
+        for sIdx in 0..<100 {
+            var sentenceWords: [String] = []
+            for wIdx in 0..<15 {
+                let tok = wIdx == 14 ? "w\(sIdx)_\(wIdx)." : "w\(sIdx)_\(wIdx)"
+                sentenceWords.append(tok)
+                expectedPunctuatedWords.append(tok)
+            }
+            punctuatedSentences.append(sentenceWords.joined(separator: " "))
+        }
+        let punctuatedText = punctuatedSentences.joined(separator: " ")
+        let punctuatedChunks = AppleFoundationRefinementProvider.splitIntoSentenceChunks(
+            punctuatedText,
+            maxWordsPerChunk: 650
+        )
+        XCTAssertGreaterThan(punctuatedChunks.count, 1)
+        for chunk in punctuatedChunks {
+            let count = chunk.split(whereSeparator: { $0.isWhitespace }).count
+            XCTAssertGreaterThan(count, 0)
+            XCTAssertLessThanOrEqual(count, 650)
+        }
+        let rejoinedPunctuatedWords = punctuatedChunks
+            .joined(separator: " ")
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+        XCTAssertEqual(rejoinedPunctuatedWords, expectedPunctuatedWords)
+
+        // Long 1,500-word unpunctuated monologue splits on whitespace with <= 650 words per chunk and zero loss.
+        let unpunctuatedWords = (0..<1500).map { "token\($0)" }
+        let unpunctuatedText = unpunctuatedWords.joined(separator: " ")
+        let unpunctuatedChunks = AppleFoundationRefinementProvider.splitIntoSentenceChunks(
+            unpunctuatedText,
+            maxWordsPerChunk: 650
+        )
+        XCTAssertEqual(unpunctuatedChunks.count, 3)
+        for chunk in unpunctuatedChunks {
+            let count = chunk.split(whereSeparator: { $0.isWhitespace }).count
+            XCTAssertGreaterThan(count, 0)
+            XCTAssertLessThanOrEqual(count, 650)
+        }
+        let rejoinedUnpunctuatedWords = unpunctuatedChunks
+            .joined(separator: " ")
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+        XCTAssertEqual(rejoinedUnpunctuatedWords, unpunctuatedWords)
+    }
 }

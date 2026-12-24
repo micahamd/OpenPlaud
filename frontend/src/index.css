@@ -977,6 +977,16 @@ textarea:focus-visible,
   border-color: var(--accent);
 }
 
+.transcript-unified {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 16px;
+  line-height: 1.75;
+  color: var(--ink);
+}
+
 .transcript-edit-textarea {
   width: 100%;
   min-height: 92px;
@@ -988,6 +998,22 @@ textarea:focus-visible,
   font-size: 16.5px;
   line-height: 1.65;
   resize: vertical;
+}
+
+.transcript-edit-unified {
+  min-height: 240px;
+  padding: 14px 16px;
+  font-size: 16px;
+  line-height: 1.75;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.transcript-edit-unified:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .transcript-edit-actions {

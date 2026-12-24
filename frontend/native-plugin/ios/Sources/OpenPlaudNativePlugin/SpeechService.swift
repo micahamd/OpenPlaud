@@ -5,8 +5,6 @@ import Speech
 
 final class SpeechService {
     private static let defaultLocaleIdentifier = "en-US"
-    private static let paragraphPauseBreakMs = 650
-    private static let maxSegmentDurationMs = 25000
 
     // MARK: - Permissions
 
@@ -210,46 +208,77 @@ final class SpeechService {
 
                 let fallbackRange = Self.cmTimeRangeToMs(result.range, durationMs: durationMs)
                 var extractedAnyRunWord = false
+                var prevEndedWithWhitespace = true
 
                 for run in result.text.runs {
                     let runText = String(result.text[run.range].characters)
-                    let tokens = runText
+                    if runText.isEmpty { continue }
+
+                    let startsWithWhitespace = runText.first?.isWhitespace ?? false
+                    let endsWithWhitespace = runText.last?.isWhitespace ?? false
+                    var tokens = runText
                         .split(whereSeparator: { $0.isWhitespace })
                         .map { String($0) }
                         .filter { !$0.isEmpty }
-                    if tokens.isEmpty { continue }
+                    if tokens.isEmpty {
+                        prevEndedWithWhitespace = endsWithWhitespace
+                        continue
+                    }
 
                     extractedAnyRunWord = true
                     let runTimeMs = run.audioTimeRange.flatMap { Self.cmTimeRangeToMs($0, durationMs: durationMs) }
                     let bounds = runTimeMs ?? fallbackRange ?? (lastWordEndMs, max(lastWordEndMs, durationMs))
                     let startMs = max(0, min(durationMs, bounds.startMs))
                     let endMs = max(startMs, min(durationMs, bounds.endMs))
+                    let spanMs = max(0, endMs - startMs)
+                    let totalTokens = tokens.count
+                    var tokenStartOffset = 0
+
+                    if !startsWithWhitespace && !prevEndedWithWhitespace && !collectedWords.isEmpty {
+                        let leadingChunk = tokens.removeFirst()
+                        let lastIdx = collectedWords.count - 1
+                        collectedWords[lastIdx].word += leadingChunk
+                        let gluedEndMs = tokens.isEmpty
+                            ? endMs
+                            : min(durationMs, startMs + Int((Double(spanMs) / Double(totalTokens)).rounded()))
+                        let clampedGluedEnd = max(
+                            collectedWords[lastIdx].startMs,
+                            max(collectedWords[lastIdx].endMs, min(durationMs, gluedEndMs))
+                        )
+                        collectedWords[lastIdx].endMs = clampedGluedEnd
+                        lastWordEndMs = max(lastWordEndMs, clampedGluedEnd)
+                        tokenStartOffset = 1
+                    }
 
                     let timingSource: String
-                    if tokens.count == 1 && runTimeMs != nil {
+                    if totalTokens == 1 && runTimeMs != nil {
                         timingSource = "earlybird_stream"
                     } else {
                         timingSource = "vad_interpolated"
                     }
 
-                    let spanMs = max(0, endMs - startMs)
-                    for (idx, token) in tokens.enumerated() {
-                        let wStart = startMs + Int((Double(spanMs) * Double(idx) / Double(tokens.count)).rounded())
+                    for (offsetIdx, token) in tokens.enumerated() {
+                        let idx = tokenStartOffset + offsetIdx
+                        let wStart = startMs + Int((Double(spanMs) * Double(idx) / Double(totalTokens)).rounded())
                         let wEnd = max(
                             wStart,
-                            startMs + Int((Double(spanMs) * Double(idx + 1) / Double(tokens.count)).rounded())
+                            startMs + Int((Double(spanMs) * Double(idx + 1) / Double(totalTokens)).rounded())
                         )
+                        let clampedStart = max(0, min(durationMs, wStart))
+                        let clampedEnd = max(clampedStart, min(durationMs, wEnd))
                         collectedWords.append(
                             WordResultItem(
                                 word: token,
-                                startMs: min(durationMs, wStart),
-                                endMs: min(durationMs, wEnd),
+                                startMs: clampedStart,
+                                endMs: clampedEnd,
                                 confidence: 1.0,
                                 timingSource: timingSource
                             )
                         )
-                        lastWordEndMs = max(lastWordEndMs, min(durationMs, wEnd))
+                        lastWordEndMs = max(lastWordEndMs, clampedEnd)
                     }
+
+                    prevEndedWithWhitespace = endsWithWhitespace
                 }
 
                 if !extractedAnyRunWord {
@@ -389,48 +418,24 @@ final class SpeechService {
     }
 
     static func groupWordsIntoSegments(_ words: [WordResultItem], durationMs: Int) -> [SegmentResultItem] {
-        guard !words.isEmpty else {
+        guard let first = words.first, let last = words.last else {
             return []
         }
 
-        var groups: [[WordResultItem]] = []
-        var current: [WordResultItem] = []
+        let startMs = max(0, min(durationMs, first.startMs))
+        let endMs = max(startMs, min(durationMs, last.endMs))
+        let pauseBeforeMs = startMs
+        let text = words.map { $0.word }.joined(separator: " ")
 
-        for word in words {
-            if let prev = current.last, let first = current.first {
-                let pauseMs = word.startMs - prev.endMs
-                let currentSpanMs = word.endMs - first.startMs
-                if pauseMs >= paragraphPauseBreakMs || currentSpanMs > maxSegmentDurationMs {
-                    groups.append(current)
-                    current = []
-                }
-            }
-            current.append(word)
-        }
-        if !current.isEmpty {
-            groups.append(current)
-        }
-
-        var segments: [SegmentResultItem] = []
-        var prevEndMs = 0
-        for (idx, group) in groups.enumerated() {
-            guard let first = group.first, let last = group.last else { continue }
-            let startMs = max(0, min(durationMs, first.startMs))
-            let endMs = max(startMs, min(durationMs, last.endMs))
-            let pauseBeforeMs = idx == 0 ? startMs : max(0, startMs - prevEndMs)
-            let text = group.map { $0.word }.joined(separator: " ")
-            segments.append(
-                SegmentResultItem(
-                    startMs: startMs,
-                    endMs: endMs,
-                    text: text,
-                    pauseBeforeMs: pauseBeforeMs,
-                    words: group
-                )
+        return [
+            SegmentResultItem(
+                startMs: startMs,
+                endMs: endMs,
+                text: text,
+                pauseBeforeMs: pauseBeforeMs,
+                words: words
             )
-            prevEndMs = endMs
-        }
-        return segments
+        ]
     }
 }
 

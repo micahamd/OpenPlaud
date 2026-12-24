@@ -195,6 +195,89 @@ final class AppleFoundationRefinementProvider: RefinementProviderProtocol {
     let modelName = "apple_foundation_on_device"
     let promptVersion = OpenPlaudConstants.promptVersion
 
+    static func splitIntoSentenceChunks(_ text: String, maxWordsPerChunk: Int = 650) -> [String] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return []
+        }
+
+        let limit = max(1, maxWordsPerChunk)
+        let allWords = trimmed.split(whereSeparator: { $0.isWhitespace })
+        if allWords.count <= limit {
+            return [trimmed]
+        }
+
+        var sentences: [String] = []
+        var current = ""
+        var idx = trimmed.startIndex
+        while idx < trimmed.endIndex {
+            let ch = trimmed[idx]
+            let nextIdx = trimmed.index(after: idx)
+            if ch.isNewline {
+                let unit = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !unit.isEmpty {
+                    sentences.append(unit)
+                }
+                current.removeAll(keepingCapacity: true)
+            } else {
+                current.append(ch)
+                if (ch == "." || ch == "!" || ch == "?"),
+                   nextIdx < trimmed.endIndex,
+                   trimmed[nextIdx].isWhitespace {
+                    let unit = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !unit.isEmpty {
+                        sentences.append(unit)
+                    }
+                    current.removeAll(keepingCapacity: true)
+                }
+            }
+            idx = nextIdx
+        }
+        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty {
+            sentences.append(tail)
+        }
+
+        var chunks: [String] = []
+        var currentParts: [String] = []
+        var currentWordCount = 0
+
+        for sentence in sentences {
+            let sWords = sentence.split(whereSeparator: { $0.isWhitespace })
+            if sWords.isEmpty { continue }
+
+            if sWords.count > limit {
+                if !currentParts.isEmpty {
+                    chunks.append(currentParts.joined(separator: " "))
+                    currentParts.removeAll(keepingCapacity: true)
+                    currentWordCount = 0
+                }
+                var start = 0
+                while start < sWords.count {
+                    let end = min(start + limit, sWords.count)
+                    chunks.append(sWords[start..<end].joined(separator: " "))
+                    start = end
+                }
+                continue
+            }
+
+            if currentWordCount > 0 && currentWordCount + sWords.count > limit {
+                chunks.append(currentParts.joined(separator: " "))
+                currentParts.removeAll(keepingCapacity: true)
+                currentWordCount = 0
+            }
+
+            currentParts.append(sentence)
+            currentWordCount += sWords.count
+        }
+
+        if !currentParts.isEmpty {
+            chunks.append(currentParts.joined(separator: " "))
+        }
+
+        return chunks
+    }
+
     static func availabilityStatus() -> AppleFoundationStatus {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
@@ -248,19 +331,25 @@ final class AppleFoundationRefinementProvider: RefinementProviderProtocol {
             var nonEmptyParts: [String] = []
 
             for segment in segments {
-                let original = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if original.isEmpty {
+                let chunks = Self.splitIntoSentenceChunks(segment.text, maxWordsPerChunk: 650)
+                if chunks.isEmpty {
                     segmentMap[segment.id] = ""
                     continue
                 }
 
-                let session = LanguageModelSession(instructions: instructions)
-                let response = try await session.respond(
-                    to: original,
-                    generating: PolishedSegmentOutput.self
-                )
-                let candidate = response.content.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let finalText = candidate.isEmpty ? original : candidate
+                var polishedChunks: [String] = []
+                polishedChunks.reserveCapacity(chunks.count)
+                for chunk in chunks {
+                    let session = LanguageModelSession(instructions: instructions)
+                    let response = try await session.respond(
+                        to: chunk,
+                        generating: PolishedSegmentOutput.self
+                    )
+                    let candidate = response.content.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    polishedChunks.append(candidate.isEmpty ? chunk : candidate)
+                }
+
+                let finalText = polishedChunks.joined(separator: " ")
                 segmentMap[segment.id] = finalText
                 nonEmptyParts.append(finalText)
             }
