@@ -23,6 +23,7 @@ Phase 3.5: Polish Prompt, Model Discovery, Delete, Split Naming, and Concurrency
 Phase 4: Export Workflows - VERIFIED
 Phase 4.5: Auto-Discard Audio Policy, Spectrogram Split/Stitch, and Library Refresh - VERIFIED
 Phase 5: iPhone and Cross-Platform Migration - VERIFIED
+Phase 5.5 and Phase 6: iOS Refinements, Pure-Swift Earlybird-29M, Hybrid Routing, and Persistent Recording Dock - VERIFIED
 
 CHRONOLOGICAL LOG
 -----------------
@@ -155,3 +156,23 @@ CHRONOLOGICAL LOG
   Windows Frontend Verification: npx tsc -p tsconfig.app.json --noEmit exit 0; npx oxlint src/ found 0 warnings and 0 errors (18 files, 116 rules, 58ms); npm run build exit 0 (dist/index.html 0.47 kB, dist/assets/index-grC8UciM.css 21.83 kB, dist/assets/index-Df1_7YKV.js 335.08 kB, built in 123ms).
   Privacy Hygiene: git ls-files returned 0 tracked .env, .ipa, or dist-ios files; git grep confirmed zero personal emails, IPs, passwords, or tokens committed.
   Phase 5 Cross-Check: All Phase 5 acceptance criteria are VERIFIED.
+2026-12-24T00:13:00+12:00 - Phase 5.5 and Phase 6 completed (VERIFIED). Custom app icon and favicon, background audio recovery, pause/resume, auto-chunking, rolling 30s RAM buffer, Action Button AppIntents, Windows backend parity, pure-Swift Accelerate Earlybird-29M runtime, safetensors unpacker, tokenizer, VAD, model manager, hybrid uncertainty routing, centered 68px persistent recording dock, dual-engine iOS selector, entity diff guard, low-confidence underlines, 10 Swift XCTests, and 2 new Windows backend tests completed and verified.
+  Branches: origin/Windows_dev confirmed untouched at 7a4bb5db324e03996105291258065e2752c3f321; ios_dev verified.
+  Checkpoints: 6a7d96d (custom 1024x1024 icon + favicon), bd91efa (background audio recovery, pause/resume, auto-chunking, rolling 30s RAM buffer, Action Button AppIntents, Windows backend parity), f3bccc5 (pure-Swift Accelerate Earlybird-29M runtime, safetensors unpacker, tokenizer, VAD, model manager, hybrid uncertainty routing), 7883330 (centered 68px persistent recording dock, dual-engine iOS selector, entity diff guard, low-confidence underlines), b23205d (10 Swift XCTests + 2 Windows backend tests).
+  Cloud CI Run: 51468953089 on macos-26 (Xcode 26.6, iPhoneOS/Simulator 26.5 SDK) PASSED first try in 5m26s.
+  Swift XCTest Results: Executed 10 tests, with 0 failures (0 unexpected) in 19.132 (19.138) seconds:
+    - testAutoChunkRolloverCreatesSequentialParts (0.152 seconds) PASSED
+    - testAutoDiscardLifecycleRefreshAndChainedSplitNaming (1.414 seconds) PASSED
+    - testDatabaseCRUDFTS5RevisionsAndOrphanCleanup (0.055 seconds) PASSED
+    - testEarlybirdSafetensorsUnpackerTokenizerAndMath (0.013 seconds) PASSED
+    - testExportFormatterAndSmtpMimeAndCRLFGuard (0.004 seconds) PASSED
+    - testHybridUncertaintySpanExtractionAndMerging (0.002 seconds) PASSED
+    - testPauseResumeAndFileProtectionHelpers (12.889 seconds) PASSED
+    - testPCMRingBufferWrapAroundAndCommit (3.736 seconds) PASSED
+    - testRetentionGuardrailAndStubRefiner (0.005 seconds) PASSED
+    - testSpectrogramDSPOpspWavSplitStitchAndSpecOnly (0.862 seconds) PASSED
+  Unsigned IPA Artifact: dist-ios\OpenPlaud-unsigned.ipa (2553324 bytes, 40 zip entries; Info.plist, App binary, public/index.html, capacitor.config.json with OpenPlaudNativePlugin, AppIcon60x60@2x.png, Assets.car, Metadata.appintents/extract.actionsdata verified).
+  Windows Backend Regression Suite: uv run pytest -v passed 37/37 in 259.41s (0:04:19), 2 upstream silero_vad DeprecationWarnings, 0 failures (35 prior + 2 new Phase 5.5 tests: test_phase55_settings_defaults_validation_and_persistence, test_phase55_pause_and_resume_endpoints).
+  Windows Frontend Verification: npx tsc -p tsconfig.app.json --noEmit exit 0; npx oxlint src/ found 0 warnings and 0 errors (18 files, 116 rules, 90ms); npm run build exit 0 (dist/index.html 0.47 kB, dist/assets/index-DPFTHOx9.css 25.58 kB, dist/assets/index-CmRCL7tf.js 348.76 kB, built in 198ms).
+  Privacy Hygiene: git ls-files returned 0 tracked .env, .ipa, dist-ios, or .safetensors files; git grep confirmed only legitimate smtp_password and SMTP_PASSWORD env var/field names with zero personal emails, IPs, passwords, or tokens.
+  Phase 5.5 and Phase 6 Cross-Check: All Phase 5.5 and Phase 6 acceptance criteria are VERIFIED.
