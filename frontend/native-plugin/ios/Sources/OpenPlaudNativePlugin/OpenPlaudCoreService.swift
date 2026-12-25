@@ -179,20 +179,6 @@ final class OpenPlaudCoreService {
         self.earlybirdModelManager = EarlybirdModelManager(baseURL: resolvedBase)
         self.localGGUFModelManager = LocalGGUFModelManager(baseURL: resolvedBase)
 
-        self.localGGUFModelManager.activeModelIdProvider = { [weak self] in
-            self?.localLlmModel
-        }
-        self.localGGUFModelManager.onModelInstalled = { [weak self] info in
-            guard let self = self else { return }
-            self.userDefaults.set(info.id, forKey: Self.keyLocalLlmModel)
-        }
-        self.localGGUFModelManager.onStatusChange = { [weak self] status in
-            self?.onGlobalEvent?([
-                "type": "local_gguf_progress",
-                "status": status.toDictionary()
-            ])
-        }
-
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: resolvedBase, withIntermediateDirectories: true)
@@ -209,6 +195,20 @@ final class OpenPlaudCoreService {
 
         let dbURL = resolvedBase.appendingPathComponent("openplaud.db")
         self.db = try RecordingDatabase(dbURL: dbURL)
+
+        self.localGGUFModelManager.activeModelIdProvider = { [weak self] in
+            self?.localLlmModel
+        }
+        self.localGGUFModelManager.onModelInstalled = { [weak self] info in
+            guard let self = self else { return }
+            self.userDefaults.set(info.id, forKey: Self.keyLocalLlmModel)
+        }
+        self.localGGUFModelManager.onStatusChange = { [weak self] status in
+            self?.onGlobalEvent?([
+                "type": "local_gguf_progress",
+                "status": status.toDictionary()
+            ])
+        }
 
         if registerAsShared || baseURL == nil {
             Self.sharedActive = self
