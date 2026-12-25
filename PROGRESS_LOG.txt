@@ -273,3 +273,22 @@ CHRONOLOGICAL LOG
     Swift XCTest (run 51684121566): 16/16 passed in 30.218s (0 failures).
     Unsigned IPA Artifact: OpenPlaud-unsigned-ipa (2.5 MB) uploaded to GitHub Actions run 51684121566; NOT downloaded to local dist-ios/ per user request.
     GitHub Release v1.0.0 and origin/Windows_dev (1440a3145bfa6c54c18eb4810ae2460f337fb2fd) remain untouched.
+
+2026-12-25T13:15:00+12:00 - Local GGUF llama.cpp polish provider, dynamic context, thinking budget, Windows Ollama parity, and LiveSpeechSession rollover reset completed (VERIFIED).
+  Git Checkpoints (ios_dev):
+    7cfc4a7 Add local GGUF llama cpp polish provider dynamic context and live rollover reset.
+    8a2ed88 Fix OpenPlaudCoreService init ordering for local GGUF callbacks.
+  Changes:
+    Build & CI: ignored Frameworks/ and *.gguf; conditionally linked llama.xcframework b13707 (SHA-256 bef7bcceac57e08e68ec670c76d4d95107d7dfa3acfdae53d1dbc8242aceecfd) in frontend/native-plugin/Package.swift while keeping platforms .iOS(.v15) and skipping on Simulator via OPENPLAUD_SKIP_LLAMA=1; bumped App.xcodeproj and CapApp-SPM/Package.swift deployment target to iOS 17.0; added UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace to Info.plist; added cached download/verify/nm symbol check in .github/workflows/build_ios_ipa.yml.
+    iOS GGUF Model Manager (Models.swift, LocalGGUFModelManager.swift): implemented public Ollama Registry v2 resolver (preset maternion/spark-x2.5-heretic:4b, 2,600,224,288 bytes), direct HTTPS .gguf download, resumable URLSessionDownloadDelegate with throttled progress events, streaming 1 MB SHA-256 verification, GGUF magic header check, iCloud backup exclusion, USB File Sharing directory scanning, Files app import, and delete.
+    iOS Inference & Rollover Reset (LocalGGUFRefinementProvider.swift, SpeechService.swift, OpenPlaudCoreService.swift, OpenPlaudNativePlugin.swift): implemented llama.cpp b13707 Metal inference (load_mode LLAMA_LOAD_MODE_MMAP, n_gpu_layers -1, swa_full false, Flash Attention auto, Q8_0 KV cache, llama_batch_ext + llama_process), sampling (temp 0.15, top_p 0.90, min_p 0.05, repeat_penalty 1.05, top_k disabled), dynamic n_ctx sizing (2048 to 16384 tokens; 5000-word safety chunker), optional Thinking Mode with 512-token budget and </think> injection, Spark-X2.5 verified chat template formatting, <think> stripping, lazy-load/immediate-unload lifecycle, local_llm provider wiring, and LiveSpeechSession.resetCommittedLines() invoked on 8-minute chunk rollover.
+    Frontend & Bridge (types.ts, iosNativeClient.ts, httpClient.ts, SettingsModal.tsx, index.css): added iOS Local GGUF Model (On-Device) provider option, model selector, preset/custom download with progress/cancel/resume, Files import, delete, and Thinking Mode toggle on both iOS and Windows Ollama.
+    Windows Ollama Parity (config.py, schemas.py, services.py, local_llm_provider.py): added local_llm_thinking_enabled (default false), temperature 0.15, top_p 0.90, think parameter with HTTP 400/422 fallback omitting think, and _strip_thinking_tags before JSON parsing.
+    Tests: added Windows tests in test_phase3_live_and_google_refine.py and Swift XCTests #17 through #20 in OpenPlaudNativeTests.swift.
+  Verification:
+    Windows Backend: uv run pytest -v PASSED (45/45 passed, 0 failures, 2 existing silero_vad warnings, 292.48s).
+    Frontend (Windows): npx tsc -p tsconfig.app.json --noEmit exit 0; npx oxlint src/ 0 warnings and 0 errors; npm run build exit 0; npx cap sync ios exit 0.
+    Cloud CI (run 51699143179 on 7cfc4a7): failed on 1 Swift init-ordering error (closures capturing weak self before self.db initialized in OpenPlaudCoreService.swift); fixed in 8a2ed88.
+    Cloud CI (run 51699433667 on 8a2ed88, macos-26): PASSED in 4m17s; llama.xcframework b13707 SHA-256 verified; Swift XCTest 20/20 passed in 20.515s (0 failures); Release iphoneos build embedded Payload/App.app/Frameworks/llama.framework/llama and verified _llama_model_load_from_file symbol via nm.
+    Unsigned IPA Artifact: OpenPlaud-unsigned-ipa (7.1 MB / 7,404,873 bytes) uploaded to GitHub Actions run 51699433667; NOT downloaded to local dist-ios/ per user request.
+    GitHub Release v1.0.0 and origin/Windows_dev (1440a3145bfa6c54c18eb4810ae2460f337fb2fd) remain untouched.
