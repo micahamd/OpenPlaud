@@ -16,7 +16,10 @@ from backend.app.audio.live_stream import LiveEarlybirdSession
 from backend.app.config import Settings
 from backend.app.main import create_app
 from backend.app.refinement.base import SegmentInput
-from backend.app.refinement.local_llm_provider import LocalLlmRefinementProvider
+from backend.app.refinement.local_llm_provider import (
+    LocalLlmRefinementProvider,
+    _strip_thinking_tags,
+)
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 MEANDERING_WAV = FIXTURES_DIR / "meandering_sample.wav"
@@ -32,6 +35,7 @@ def test_settings_phase3_persistence(tmp_path: Path) -> None:
         assert defaults["live_transcription_enabled"] is True
         assert defaults["local_llm_base_url"] == "http://127.0.0.1:11434"
         assert defaults["local_llm_model"] is None
+        assert defaults["local_llm_thinking_enabled"] is False
 
         r_patch = client.patch(
             "/api/settings",
@@ -40,6 +44,7 @@ def test_settings_phase3_persistence(tmp_path: Path) -> None:
                 "live_transcription_enabled": False,
                 "local_llm_base_url": "http://127.0.0.1:1234",
                 "local_llm_model": "llama3.2:3b",
+                "local_llm_thinking_enabled": True,
             },
         )
         assert r_patch.status_code == 200, r_patch.text
@@ -48,6 +53,7 @@ def test_settings_phase3_persistence(tmp_path: Path) -> None:
         assert patched["live_transcription_enabled"] is False
         assert patched["local_llm_base_url"] == "http://127.0.0.1:1234"
         assert patched["local_llm_model"] == "llama3.2:3b"
+        assert patched["local_llm_thinking_enabled"] is True
 
         r_check = client.get("/api/settings")
         assert r_check.status_code == 200
@@ -56,6 +62,7 @@ def test_settings_phase3_persistence(tmp_path: Path) -> None:
         assert checked["live_transcription_enabled"] is False
         assert checked["local_llm_base_url"] == "http://127.0.0.1:1234"
         assert checked["local_llm_model"] == "llama3.2:3b"
+        assert checked["local_llm_thinking_enabled"] is True
 
     # Verify persistence across a fresh app instance pointing at the same data_dir.
     app2 = create_app(Settings(data_dir=tmp_path))
@@ -67,6 +74,8 @@ def test_settings_phase3_persistence(tmp_path: Path) -> None:
         assert reloaded["live_transcription_enabled"] is False
         assert reloaded["local_llm_base_url"] == "http://127.0.0.1:1234"
         assert reloaded["local_llm_model"] == "llama3.2:3b"
+        assert reloaded["local_llm_thinking_enabled"] is True
+        assert app2.state.service.local_llm_refiner.thinking_enabled is True
 
         # Explicit null clears local_llm_model cleanly back to None.
         r_clear = client2.patch("/api/settings", json={"local_llm_model": None})
@@ -252,3 +261,129 @@ def test_primary_workflow_earlybird_transcribe_then_google_agy_polish(tmp_path: 
         assert len(part1["segments"]) >= 1
         assert len(part2["segments"]) >= 1
         assert len(part1["segments"]) + len(part2["segments"]) == 3
+
+
+def test_strip_thinking_tags_cases() -> None:
+    assert (
+        _strip_thinking_tags('<think>reasoning</think>\n{"segments": []}')
+        == '{"segments": []}'
+    )
+    assert (
+        _strip_thinking_tags('<THINK>step 1\nstep 2\nstep 3</think>\n\n{"segments": []}')
+        == '{"segments": []}'
+    )
+    assert (
+        _strip_thinking_tags('  </THINK>\n{"segments": []}')
+        == '{"segments": []}'
+    )
+    assert _strip_thinking_tags("<think>unclosed reasoning only") == ""
+    assert (
+        _strip_thinking_tags('{"segments": []}\n<think>trailing unclosed')
+        == '{"segments": []}'
+    )
+
+
+def test_local_llm_thinking_payload_and_400_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+
+    class _FakeResponse:
+        def __init__(self, status_code: int, payload: dict[str, Any] | None = None, text: str = "") -> None:
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.text = text
+
+        def json(self) -> dict[str, Any]:
+            return self._payload
+
+    def _fake_post_ok(url: str, *, json: dict[str, Any], timeout: float) -> _FakeResponse:
+        calls.append({"url": url, "json": json, "timeout": timeout})
+        return _FakeResponse(
+            200,
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"segments": [{"id": "seg-1", "text": "Cleaned text."}]}'
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx, "post", _fake_post_ok)
+
+    default_provider = LocalLlmRefinementProvider(model="qwen3:4b")
+    default_provider.refine([SegmentInput(id="seg-1", text="Cleaned text.")])
+    assert len(calls) == 1
+    assert calls[0]["json"]["temperature"] == 0.15
+    assert calls[0]["json"]["top_p"] == 0.90
+    assert calls[0]["json"]["think"] is False
+
+    thinking_provider = LocalLlmRefinementProvider(model="qwen3:4b", thinking_enabled=True)
+    thinking_provider.refine([SegmentInput(id="seg-1", text="Cleaned text.")])
+    assert len(calls) == 2
+    assert calls[1]["json"]["temperature"] == 0.15
+    assert calls[1]["json"]["top_p"] == 0.90
+    assert calls[1]["json"]["think"] is True
+
+    calls.clear()
+
+    def _fake_post_400_then_ok(url: str, *, json: dict[str, Any], timeout: float) -> _FakeResponse:
+        calls.append({"url": url, "json": json, "timeout": timeout})
+        if len(calls) == 1:
+            return _FakeResponse(400, text="unknown field 'think'")
+        return _FakeResponse(
+            200,
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                "<think>Check punctuation.\nKeep all words.</think>\n"
+                                '{"segments": [{"id": "seg-1", "text": "Hello world."}]}'
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx, "post", _fake_post_400_then_ok)
+
+    result = thinking_provider.refine([SegmentInput(id="seg-1", text="hello world")])
+    assert len(calls) == 2
+    assert calls[0]["json"]["think"] is True
+    assert calls[0]["json"]["response_format"]["type"] == "json_schema"
+    assert "think" not in calls[1]["json"]
+    assert calls[1]["json"]["temperature"] == 0.15
+    assert calls[1]["json"]["top_p"] == 0.90
+    assert calls[1]["json"]["response_format"] == {"type": "json_object"}
+    assert result.segment_map["seg-1"] == "Hello world."
+
+
+def test_local_llm_thinking_enabled_persists_and_syncs(tmp_path: Path) -> None:
+    from backend.app.services import OpenPlaudService
+
+    svc = OpenPlaudService(Settings(data_dir=tmp_path))
+    try:
+        assert svc.settings.local_llm_thinking_enabled is False
+        assert svc.local_llm_refiner.thinking_enabled is False
+
+        updated = svc.update_settings({"local_llm_thinking_enabled": True})
+        assert updated["local_llm_thinking_enabled"] is True
+        assert svc.settings.local_llm_thinking_enabled is True
+        assert svc.local_llm_refiner.thinking_enabled is True
+    finally:
+        svc.shutdown()
+
+    reloaded_settings = Settings(data_dir=tmp_path)
+    reloaded_settings.load_persisted_settings()
+    assert reloaded_settings.local_llm_thinking_enabled is True
+
+    svc2 = OpenPlaudService(Settings(data_dir=tmp_path))
+    try:
+        assert svc2.local_llm_refiner.thinking_enabled is True
+        svc2.update_settings({"local_llm_thinking_enabled": False})
+        assert svc2.local_llm_refiner.thinking_enabled is False
+    finally:
+        svc2.shutdown()

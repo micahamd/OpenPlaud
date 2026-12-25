@@ -160,6 +160,7 @@ class OpenPlaudService:
         self.local_llm_refiner = LocalLlmRefinementProvider(
             base_url=self.settings.local_llm_base_url,
             model=self.settings.local_llm_model,
+            thinking_enabled=self.settings.local_llm_thinking_enabled,
         )
 
         self.event_hub = RecordingEventHub()
@@ -212,6 +213,7 @@ class OpenPlaudService:
             "hybrid_uncertainty_routing": self.settings.hybrid_uncertainty_routing,
             "local_llm_base_url": self.settings.local_llm_base_url,
             "local_llm_model": self.settings.local_llm_model,
+            "local_llm_thinking_enabled": self.settings.local_llm_thinking_enabled,
             "smtp_host": self.settings.smtp_host,
             "smtp_port": self.settings.smtp_port,
             "smtp_username": self.settings.smtp_username,
@@ -243,6 +245,8 @@ class OpenPlaudService:
             self.local_llm_refiner.base_url = self.settings.local_llm_base_url
         if "local_llm_model" in updates:
             self.local_llm_refiner.model = self.settings.local_llm_model
+        if "local_llm_thinking_enabled" in updates:
+            self.local_llm_refiner.thinking_enabled = self.settings.local_llm_thinking_enabled
         return self.get_settings_dict()
 
     def get_google_auth_status(self) -> dict[str, Any]:
@@ -830,6 +834,7 @@ class OpenPlaudService:
         elif chosen == "local_llm":
             self.local_llm_refiner.base_url = self.settings.local_llm_base_url
             self.local_llm_refiner.model = self.settings.local_llm_model
+            self.local_llm_refiner.thinking_enabled = self.settings.local_llm_thinking_enabled
             refiner = self.local_llm_refiner
         else:
             raise ValueError(f"Unsupported refinement provider: {chosen!r}")

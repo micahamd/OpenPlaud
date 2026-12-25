@@ -25,6 +25,7 @@ _PERSISTED_KEYS = (
     "hybrid_uncertainty_routing",
     "local_llm_base_url",
     "local_llm_model",
+    "local_llm_thinking_enabled",
     "smtp_host",
     "smtp_port",
     "smtp_username",
@@ -77,6 +78,7 @@ class Settings(BaseSettings):
     hybrid_uncertainty_routing: bool = True
     local_llm_base_url: str = "http://127.0.0.1:11434"
     local_llm_model: str | None = None
+    local_llm_thinking_enabled: bool = False
 
     smtp_host: str | None = None
     smtp_port: int = 587
@@ -216,6 +218,11 @@ class Settings(BaseSettings):
         ):
             self.hybrid_uncertainty_routing = raw["hybrid_uncertainty_routing"]
             applied["hybrid_uncertainty_routing"] = self.hybrid_uncertainty_routing
+        if "local_llm_thinking_enabled" in raw and isinstance(
+            raw["local_llm_thinking_enabled"], bool
+        ):
+            self.local_llm_thinking_enabled = raw["local_llm_thinking_enabled"]
+            applied["local_llm_thinking_enabled"] = self.local_llm_thinking_enabled
         if (
             "local_llm_base_url" in raw
             and isinstance(raw["local_llm_base_url"], str)
@@ -323,6 +330,13 @@ class Settings(BaseSettings):
                     )
                 current[key] = value
                 self.hybrid_uncertainty_routing = value
+            elif key == "local_llm_thinking_enabled":
+                if not isinstance(value, bool):
+                    raise ValueError(
+                        f"local_llm_thinking_enabled must be bool, got {value!r}"
+                    )
+                current[key] = value
+                self.local_llm_thinking_enabled = value
             elif key == "local_llm_base_url":
                 if not isinstance(value, str) or not value.strip():
                     raise ValueError(
@@ -392,6 +406,9 @@ class Settings(BaseSettings):
             ),
             "local_llm_base_url": current.get("local_llm_base_url", self.local_llm_base_url),
             "local_llm_model": current.get("local_llm_model", self.local_llm_model),
+            "local_llm_thinking_enabled": current.get(
+                "local_llm_thinking_enabled", self.local_llm_thinking_enabled
+            ),
             "smtp_host": current.get("smtp_host", self.smtp_host),
             "smtp_port": current.get("smtp_port", self.smtp_port),
             "smtp_username": current.get("smtp_username", self.smtp_username),

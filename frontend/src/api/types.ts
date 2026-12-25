@@ -36,6 +36,40 @@ export interface EarlybirdModelStatus {
   message: string;
 }
 
+export interface LocalGGUFModelInfo {
+  id: string;
+  display_name: string;
+  filename: string;
+  source: string;
+  size_bytes: number;
+  sha256: string | null;
+  added_at: string;
+}
+
+export interface LocalGGUFStatus {
+  available: boolean;
+  installed: boolean;
+  active_model_id: string | null;
+  models: LocalGGUFModelInfo[];
+  preset_ref: string;
+  preset_size_bytes: number;
+  download_state:
+    | "idle"
+    | "resolving"
+    | "downloading"
+    | "verifying"
+    | "ready"
+    | "error"
+    | "cancelled";
+  download_target: string | null;
+  download_progress: number;
+  bytes_written: number;
+  total_bytes: number;
+  has_resume_data: boolean;
+  message: string;
+  error: string | null;
+}
+
 export interface ActiveRecordingState {
   recording_id: string | null;
   is_paused: boolean;
@@ -87,6 +121,7 @@ export interface SettingsData {
   personal_dictionary?: string;
   local_llm_base_url: string;
   local_llm_model: string | null;
+  local_llm_thinking_enabled?: boolean;
   smtp_host: string | null;
   smtp_port: number;
   smtp_username: string | null;
@@ -100,6 +135,7 @@ export interface SettingsData {
   apple_dictation_status?: AppleSpeechStatus;
   apple_foundation_status?: AppleFoundationStatus;
   earlybird_status?: EarlybirdModelStatus;
+  local_gguf_status?: LocalGGUFStatus;
 }
 
 export interface ModelOption {
@@ -129,11 +165,16 @@ export interface RefinementPromptResponse {
   prompt_summary: string;
 }
 
-export interface GlobalWsEvent {
-  type: "recording_updated";
-  recording_id: string;
-  status: string;
-}
+export type GlobalWsEvent =
+  | {
+      type: "recording_updated";
+      recording_id: string;
+      status: string;
+    }
+  | {
+      type: "local_gguf_progress";
+      status: LocalGGUFStatus;
+    };
 
 export interface SettingsUpdate {
   default_asr_engine?: AsrEngine;
@@ -149,6 +190,7 @@ export interface SettingsUpdate {
   personal_dictionary?: string;
   local_llm_base_url?: string;
   local_llm_model?: string | null;
+  local_llm_thinking_enabled?: boolean;
   smtp_host?: string | null;
   smtp_port?: number;
   smtp_username?: string | null;

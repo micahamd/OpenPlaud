@@ -15,6 +15,8 @@ final class OpenPlaudCoreService {
     private static let keyHybridUncertaintyRouting = settingsPrefix + "hybrid_uncertainty_routing"
     private static let keyUseBluetoothMic = settingsPrefix + "use_bluetooth_mic"
     private static let keyPersonalDictionary = settingsPrefix + "personal_dictionary"
+    private static let keyLocalLlmModel = settingsPrefix + "local_llm_model"
+    private static let keyLocalLlmThinkingEnabled = settingsPrefix + "local_llm_thinking_enabled"
     private static let keySmtpHost = settingsPrefix + "smtp_host"
     private static let keySmtpPort = settingsPrefix + "smtp_port"
     private static let keySmtpUsername = settingsPrefix + "smtp_username"
@@ -23,7 +25,7 @@ final class OpenPlaudCoreService {
     private static let keyDefaultEmailTo = settingsPrefix + "default_email_to"
 
     private static let supportedAsrEngines: Set<String> = ["apple_speech", "apple_dictation", "earlybird", "google_agy"]
-    private static let supportedRefinementProviders: Set<String> = ["apple_foundation", "stub"]
+    private static let supportedRefinementProviders: Set<String> = ["apple_foundation", "local_llm", "stub"]
     private static let validCarryoverProviders: Set<String> = [
         "stub", "google_agy", "local_llm", "apple_foundation", "manual"
     ]
@@ -40,6 +42,7 @@ final class OpenPlaudCoreService {
     let userDefaults: UserDefaults
     let keychain: KeychainHelper
     let earlybirdModelManager: EarlybirdModelManager
+    let localGGUFModelManager: LocalGGUFModelManager
 
     private let speechService = SpeechService()
     private let stubRefiner = StubRefinementProvider()
@@ -50,6 +53,8 @@ final class OpenPlaudCoreService {
 
     /// Optional injectable transcription handler for deterministic unit testing.
     var transcribeOverride: ((URL, Int, String) async throws -> [SegmentResultItem])?
+    /// Optional injectable local GGUF chunk runner for deterministic unit testing.
+    var localGGUFChunkRunnerOverride: ((_ prompt: String, _ chunk: String, _ thinkingEnabled: Bool) async throws -> String)?
 
     static let sharedLock = NSLock()
     private static var _sharedActive: OpenPlaudCoreService?
@@ -139,6 +144,7 @@ final class OpenPlaudCoreService {
     private var activeRecordingMeta: [String: ActiveRecordingMeta] = [:]
     private var sessionBoxes: [String: RecordingSessionBox] = [:]
     private var liveSessionStops: [String: () async -> Void] = [:]
+    private var liveSessionResets: [String: () -> Void] = [:]
     private var lastQueueTask: Task<Void, Never>?
     private var earlybirdEngine: EarlybirdSwiftEngine?
 
@@ -171,6 +177,21 @@ final class OpenPlaudCoreService {
         self.userDefaults = userDefaults
         self.keychain = keychain
         self.earlybirdModelManager = EarlybirdModelManager(baseURL: resolvedBase)
+        self.localGGUFModelManager = LocalGGUFModelManager(baseURL: resolvedBase)
+
+        self.localGGUFModelManager.activeModelIdProvider = { [weak self] in
+            self?.localLlmModel
+        }
+        self.localGGUFModelManager.onModelInstalled = { [weak self] info in
+            guard let self = self else { return }
+            self.userDefaults.set(info.id, forKey: Self.keyLocalLlmModel)
+        }
+        self.localGGUFModelManager.onStatusChange = { [weak self] status in
+            self?.onGlobalEvent?([
+                "type": "local_gguf_progress",
+                "status": status.toDictionary()
+            ])
+        }
 
         let fm = FileManager.default
         do {
@@ -253,6 +274,17 @@ final class OpenPlaudCoreService {
 
     var personalDictionaryTerms: [String] {
         PersonalDictionaryParser.parse(personalDictionary)
+    }
+
+    var localLlmModel: String? {
+        nonEmpty(userDefaults.string(forKey: Self.keyLocalLlmModel))
+    }
+
+    var localLlmThinkingEnabled: Bool {
+        if userDefaults.object(forKey: Self.keyLocalLlmThinkingEnabled) == nil {
+            return false
+        }
+        return userDefaults.bool(forKey: Self.keyLocalLlmThinkingEnabled)
     }
 
     var smtpHost: String? {
@@ -404,7 +436,8 @@ final class OpenPlaudCoreService {
             "use_bluetooth_mic": useBluetoothMic,
             "personal_dictionary": personalDictionary,
             "local_llm_base_url": "",
-            "local_llm_model": NSNull(),
+            "local_llm_model": localLlmModel ?? NSNull(),
+            "local_llm_thinking_enabled": localLlmThinkingEnabled,
             "smtp_host": host ?? NSNull(),
             "smtp_port": smtpPort,
             "smtp_username": username ?? NSNull(),
@@ -417,7 +450,8 @@ final class OpenPlaudCoreService {
             "apple_speech_status": speechStatus.toDictionary(),
             "apple_dictation_status": dictationStatus.toDictionary(),
             "apple_foundation_status": foundationStatus.toDictionary(),
-            "earlybird_status": earlybirdModelManager.status().toDictionary()
+            "earlybird_status": earlybirdModelManager.status().toDictionary(),
+            "local_gguf_status": localGGUFModelManager.status(activeModelId: localLlmModel).toDictionary()
         ]
     }
 
@@ -490,6 +524,12 @@ final class OpenPlaudCoreService {
         }
         if let hybridRouting = updates["hybrid_uncertainty_routing"] as? Bool {
             userDefaults.set(hybridRouting, forKey: Self.keyHybridUncertaintyRouting)
+        }
+        if updates.keys.contains("local_llm_model") {
+            setNullableString(updates["local_llm_model"], forKey: Self.keyLocalLlmModel)
+        }
+        if let thinkingEnabled = updates["local_llm_thinking_enabled"] as? Bool {
+            userDefaults.set(thinkingEnabled, forKey: Self.keyLocalLlmThinkingEnabled)
         }
         if updates.keys.contains("smtp_host") {
             setNullableString(updates["smtp_host"], forKey: Self.keySmtpHost)
@@ -595,6 +635,30 @@ final class OpenPlaudCoreService {
         return earlybirdModelManager.status()
     }
 
+    func downloadLocalLlmModel(source: String? = nil, resume: Bool = false) async throws -> LocalGGUFStatus {
+        try await localGGUFModelManager.startDownload(source: source, resume: resume)
+    }
+
+    func cancelLocalLlmDownload() -> LocalGGUFStatus {
+        localGGUFModelManager.cancelDownload()
+    }
+
+    func importLocalLlmFile(url: URL) throws -> LocalGGUFStatus {
+        let info = try localGGUFModelManager.importLocalFile(from: url)
+        userDefaults.set(info.id, forKey: Self.keyLocalLlmModel)
+        return localGGUFModelManager.status(activeModelId: info.id)
+    }
+
+    func deleteLocalLlmModel(id: String) throws -> LocalGGUFStatus {
+        let updated = try localGGUFModelManager.deleteModel(id: id, currentActiveModelId: localLlmModel)
+        if let nextActive = updated.activeModelId {
+            userDefaults.set(nextActive, forKey: Self.keyLocalLlmModel)
+        } else {
+            userDefaults.removeObject(forKey: Self.keyLocalLlmModel)
+        }
+        return updated
+    }
+
     private func resolveAsrEngine(_ raw: String?) throws -> String {
         let requested = nonEmpty(raw) ?? defaultAsrEngine
         if requested == "google_agy" {
@@ -659,6 +723,7 @@ final class OpenPlaudCoreService {
             activeRecordingMeta.removeValue(forKey: id)
             sessionBoxes.removeValue(forKey: id)
             let stopLive = liveSessionStops.removeValue(forKey: id)
+            liveSessionResets.removeValue(forKey: id)
             return (activeRecorder, stopLive)
         }
 
@@ -853,6 +918,7 @@ final class OpenPlaudCoreService {
 
         // Attach LiveSpeechSession AFTER AVAudioSession is active and engine is running.
         var stopLiveClosure: (() async -> Void)?
+        var resetLiveClosure: (() -> Void)?
         if liveTranscriptionEnabled && permissions.speech {
             if #available(iOS 26.0, *) {
                 let liveMode: SpeechService.AppleSpeechMode = (chosenEngine == "apple_dictation")
@@ -873,9 +939,13 @@ final class OpenPlaudCoreService {
                     stopLiveClosure = {
                         await session.stop()
                     }
+                    resetLiveClosure = {
+                        session.resetCommittedLines()
+                    }
                 } catch {
                     recorder.setPCMCallback(nil)
                     stopLiveClosure = nil
+                    resetLiveClosure = nil
                 }
             }
         }
@@ -891,6 +961,9 @@ final class OpenPlaudCoreService {
             sessionBoxes[recId] = box
             if let stopLive = stopLiveClosure {
                 liveSessionStops[recId] = stopLive
+            }
+            if let resetLive = resetLiveClosure {
+                liveSessionResets[recId] = resetLive
             }
         }
 
@@ -1104,13 +1177,17 @@ final class OpenPlaudCoreService {
         )
         let nextId = nextSummary.id
 
-        withStateLock {
+        let resetLiveClosure: (() -> Void)? = withStateLock {
             if let rec = recorders.removeValue(forKey: oldRecordingId) {
                 recorders[nextId] = rec
             }
             recorderAssets.removeValue(forKey: oldRecordingId)
             if let stopLive = liveSessionStops.removeValue(forKey: oldRecordingId) {
                 liveSessionStops[nextId] = stopLive
+            }
+            let resetLive = liveSessionResets.removeValue(forKey: oldRecordingId)
+            if let resetLive = resetLive {
+                liveSessionResets[nextId] = resetLive
             }
             activeRecordingMeta.removeValue(forKey: oldRecordingId)
             activeRecordingMeta[nextId] = ActiveRecordingMeta(
@@ -1121,7 +1198,9 @@ final class OpenPlaudCoreService {
             if let box = sessionBoxes.removeValue(forKey: oldRecordingId) {
                 sessionBoxes[nextId] = box
             }
+            return resetLive
         }
+        resetLiveClosure?()
 
         emitRecordingEvent(
             recordingId: oldRecordingId,
@@ -1267,6 +1346,7 @@ final class OpenPlaudCoreService {
             activeRecordingMeta.removeValue(forKey: id)
             sessionBoxes.removeValue(forKey: id)
             let stopLive = liveSessionStops.removeValue(forKey: id)
+            liveSessionResets.removeValue(forKey: id)
             return (activeRecorder, savedAssetId, stopLive, recorders.isEmpty)
         }
 
@@ -1737,6 +1817,27 @@ final class OpenPlaudCoreService {
             refiner = stubRefiner
         case "apple_foundation":
             refiner = appleFoundationRefiner
+        case "local_llm":
+            if let override = localGGUFChunkRunnerOverride {
+                let modelId = localLlmModel ?? LocalGGUFModelManager.presetRef
+                refiner = LocalGGUFRefinementProvider(
+                    modelName: modelId,
+                    modelURL: nil,
+                    thinkingEnabled: localLlmThinkingEnabled,
+                    chunkRunnerOverride: override
+                )
+            } else {
+                guard let activeModel = localGGUFModelManager.resolveActiveModelURL(preferredId: localLlmModel) else {
+                    throw OpenPlaudError.refinementError(
+                        "No local GGUF model is installed. Download or import a .gguf model in Settings."
+                    )
+                }
+                refiner = LocalGGUFRefinementProvider(
+                    modelName: activeModel.info.id,
+                    modelURL: activeModel.url,
+                    thinkingEnabled: localLlmThinkingEnabled
+                )
+            }
         default:
             throw OpenPlaudError.invalidArgument("Unsupported refinement provider on iOS: \(chosen)")
         }

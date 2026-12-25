@@ -11,6 +11,7 @@ import type {
   GoogleAuthStatus,
   GoogleModelsResponse,
   HealthData,
+  LocalGGUFStatus,
   OllamaModelsResponse,
   PauseResumeResult,
   RecordingDetail,
@@ -187,6 +188,11 @@ export const httpApi = {
     }
     if (Object.prototype.hasOwnProperty.call(updates, "local_llm_model")) {
       payload.local_llm_model = updates.local_llm_model;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(updates, "local_llm_thinking_enabled")
+    ) {
+      payload.local_llm_thinking_enabled = updates.local_llm_thinking_enabled;
     }
     if (Object.prototype.hasOwnProperty.call(updates, "smtp_host")) {
       payload.smtp_host = updates.smtp_host;
@@ -410,6 +416,29 @@ export const httpApi = {
     throw new Error("Managed automatically on Windows.");
   },
 
+  async downloadLocalLlmModel(_params?: {
+    source?: string;
+    resume?: boolean;
+  }): Promise<LocalGGUFStatus> {
+    throw new Error("Local GGUF download is only available on iOS.");
+  },
+
+  async cancelLocalLlmDownload(): Promise<LocalGGUFStatus> {
+    throw new Error("Local GGUF download is only available on iOS.");
+  },
+
+  async importLocalLlmModel(): Promise<LocalGGUFStatus> {
+    throw new Error("Local GGUF import is only available on iOS.");
+  },
+
+  async deleteLocalLlmModel(_id: string): Promise<LocalGGUFStatus> {
+    throw new Error("Local GGUF management is only available on iOS.");
+  },
+
+  onLocalGgufProgress(_onEvent: (status: LocalGGUFStatus) => void): () => void {
+    return () => {};
+  },
+
   sendExportEmail(
     id: string,
     payload: EmailExportRequest,
@@ -544,7 +573,7 @@ export const httpApi = {
   },
 
   connectGlobalEventsWs(
-    onEvent: (ev: GlobalWsEvent) => void,
+    onEvent: (ev: Extract<GlobalWsEvent, { type: "recording_updated" }>) => void,
     onClose?: () => void,
   ): () => void {
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";

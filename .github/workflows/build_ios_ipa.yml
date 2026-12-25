@@ -57,7 +57,42 @@ jobs:
           print("Verified OpenPlaudNativePlugin in", cfg)
           '
 
+      - name: Cache llama.cpp XCFramework
+        uses: actions/cache@v4
+        with:
+          path: frontend/native-plugin/Frameworks/llama.xcframework
+          key: llama-xcframework-b13707-bef7bcce
+
+      - name: Download and verify llama.cpp XCFramework
+        run: |
+          set -euo pipefail
+          LLAMA_DIR="frontend/native-plugin/Frameworks/llama.xcframework"
+          LLAMA_HEADER="$LLAMA_DIR/ios-arm64/llama.framework/Headers/llama.h"
+          if [ -f "$LLAMA_HEADER" ]; then
+            echo "Found cached llama.xcframework at $LLAMA_DIR"
+            exit 0
+          fi
+          rm -rf /tmp/llama-xcframework.zip /tmp/llama-unpack
+          curl -fsSL "https://github.com/ggml-org/llama.cpp/releases/download/b13707/llama-b13707-xcframework.zip" -o /tmp/llama-xcframework.zip
+          ACTUAL_SHA="$(shasum -a 256 /tmp/llama-xcframework.zip | awk '{print $1}')"
+          EXPECTED_SHA="bef7bcceac57e08e68ec670c76d4d95107d7dfa3acfdae53d1dbc8242aceecfd"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "ERROR: SHA-256 mismatch for llama-b13707-xcframework.zip" >&2
+            echo "Expected: $EXPECTED_SHA" >&2
+            echo "Actual:   $ACTUAL_SHA" >&2
+            exit 1
+          fi
+          mkdir -p /tmp/llama-unpack frontend/native-plugin/Frameworks
+          unzip -q /tmp/llama-xcframework.zip -d /tmp/llama-unpack
+          rm -rf "$LLAMA_DIR"
+          mv /tmp/llama-unpack/build-apple/llama.xcframework "$LLAMA_DIR"
+          rm -rf /tmp/llama-xcframework.zip /tmp/llama-unpack
+          test -f "$LLAMA_HEADER"
+          echo "Verified llama.xcframework header at $LLAMA_HEADER"
+
       - name: Run Swift XCTest suite on iOS Simulator
+        env:
+          OPENPLAUD_SKIP_LLAMA: "1"
         run: |
           set -euo pipefail
           cd frontend/native-plugin
@@ -94,6 +129,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
       - name: Build unsigned Release iphoneos app
+        env:
+          OPENPLAUD_SKIP_LLAMA: "0"
         run: |
           set -euo pipefail
           xcodebuild \
@@ -106,6 +143,22 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             build
+
+      - name: Verify llama.cpp linked into Release binary
+        run: |
+          set -euo pipefail
+          APP_BIN="$GITHUB_WORKSPACE/build/DerivedData/Build/Products/Release-iphoneos/App.app/App"
+          test -f "$APP_BIN"
+          ls -lh "$APP_BIN"
+          if nm "$APP_BIN" | grep llama_model_load_from_file; then
+            echo "Verified llama_model_load_from_file symbol via nm"
+          elif nm -g "$APP_BIN" | grep llama_model_load_from_file; then
+            echo "Verified llama_model_load_from_file symbol via nm -g"
+          else
+            echo "ERROR: llama_model_load_from_file not found in $APP_BIN" >&2
+            nm -g "$APP_BIN" | grep -i llama || true
+            exit 1
+          fi
 
       - name: Package OpenPlaud-unsigned.ipa
         run: |

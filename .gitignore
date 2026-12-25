@@ -15,3 +15,5 @@ frontend/ios/App/DerivedData/
 frontend/ios/build/
 *.ipa
 *.xcarchive
+frontend/native-plugin/Frameworks/
+*.gguf

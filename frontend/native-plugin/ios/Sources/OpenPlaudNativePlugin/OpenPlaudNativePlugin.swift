@@ -2,6 +2,7 @@ import Capacitor
 import Foundation
 #if canImport(UIKit)
 import UIKit
+import UniformTypeIdentifiers
 #endif
 
 @objc(OpenPlaudNativePlugin)
@@ -35,6 +36,10 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "downloadSpeechModel", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadEarlybirdModel", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "deleteEarlybirdModel", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadLocalLlmModel", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelLocalLlmDownload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "importLocalLlmModel", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "deleteLocalLlmModel", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "sendExportEmail", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "fetchSpectrogram", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "manualEdit", returnType: CAPPluginReturnPromise),
@@ -45,6 +50,9 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     private var core: OpenPlaudCoreService?
     private var initErrorMessage: String?
+    #if canImport(UIKit)
+    private var ggufPickerDelegate: GGUFDocumentPickerDelegate?
+    #endif
 
     public override func load() {
         super.load()
@@ -140,6 +148,7 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
             "personal_dictionary",
             "local_llm_base_url",
             "local_llm_model",
+            "local_llm_thinking_enabled",
             "smtp_host",
             "smtp_port",
             "smtp_username",
@@ -214,6 +223,80 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
         guard let core = requireCore(call) else { return }
         do {
             let status = try core.deleteEarlybirdModel()
+            call.resolve(status.toDictionary())
+        } catch {
+            call.reject(error.localizedDescription)
+        }
+    }
+
+    @objc func downloadLocalLlmModel(_ call: CAPPluginCall) {
+        guard let core = requireCore(call) else { return }
+        let source = call.getString("source")
+        let resume = call.getBool("resume") ?? false
+        Task {
+            do {
+                let status = try await core.downloadLocalLlmModel(source: source, resume: resume)
+                call.resolve(status.toDictionary())
+            } catch {
+                call.reject(error.localizedDescription)
+            }
+        }
+    }
+
+    @objc func cancelLocalLlmDownload(_ call: CAPPluginCall) {
+        guard let core = requireCore(call) else { return }
+        let status = core.cancelLocalLlmDownload()
+        call.resolve(status.toDictionary())
+    }
+
+    @objc func importLocalLlmModel(_ call: CAPPluginCall) {
+        guard let core = requireCore(call) else { return }
+        #if canImport(UIKit)
+        Task { @MainActor in
+            guard let presenter = self.bridge?.viewController else {
+                call.reject("Unable to present file picker: no active view controller.")
+                return
+            }
+            let picker = UIDocumentPickerViewController(
+                forOpeningContentTypes: [.data, .item],
+                asCopy: false
+            )
+            picker.allowsMultipleSelection = false
+            let delegate = GGUFDocumentPickerDelegate(
+                onPick: { [weak self] url in
+                    self?.ggufPickerDelegate = nil
+                    Task.detached(priority: .userInitiated) {
+                        do {
+                            let status = try core.importLocalLlmFile(url: url)
+                            call.resolve(status.toDictionary())
+                        } catch {
+                            call.reject(error.localizedDescription)
+                        }
+                    }
+                },
+                onCancel: { [weak self] in
+                    self?.ggufPickerDelegate = nil
+                    let status = core.localGGUFModelManager.status(activeModelId: core.localLlmModel)
+                    call.resolve(status.toDictionary())
+                }
+            )
+            self.ggufPickerDelegate = delegate
+            picker.delegate = delegate
+            presenter.present(picker, animated: true)
+        }
+        #else
+        call.reject("GGUF file import is only supported on iOS.")
+        #endif
+    }
+
+    @objc func deleteLocalLlmModel(_ call: CAPPluginCall) {
+        guard let core = requireCore(call) else { return }
+        guard let id = call.getString("id"), !id.isEmpty else {
+            call.reject("Missing required parameter: id")
+            return
+        }
+        do {
+            let status = try core.deleteLocalLlmModel(id: id)
             call.resolve(status.toDictionary())
         } catch {
             call.reject(error.localizedDescription)
@@ -612,3 +695,27 @@ public class OpenPlaudNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 }
+
+#if canImport(UIKit)
+private final class GGUFDocumentPickerDelegate: NSObject, UIDocumentPickerDelegate {
+    private let onPick: (URL) -> Void
+    private let onCancel: () -> Void
+
+    init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+        self.onPick = onPick
+        self.onCancel = onCancel
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else {
+            onCancel()
+            return
+        }
+        onPick(url)
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        onCancel()
+    }
+}
+#endif

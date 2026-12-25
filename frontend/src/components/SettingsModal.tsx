@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, isIosNative } from "../api/client";
 import type {
   AppleSpeechStatus,
@@ -7,6 +7,7 @@ import type {
   EarlybirdModelStatus,
   GoogleAuthStatus,
   GoogleModelsResponse,
+  LocalGGUFStatus,
   OllamaModelsResponse,
   RefinementProvider,
   SettingsData,
@@ -15,10 +16,26 @@ import type {
 
 const DEFAULT_LOCAL_LLM_BASE_URL = "http://127.0.0.1:11434";
 const DEFAULT_AGY_MODEL = "gemini-helium-low";
+const DEFAULT_GGUF_PRESET_REF = "maternion/spark-x2.5-heretic:4b";
+const DEFAULT_GGUF_PRESET_BYTES = 2_600_000_000;
 const PERSONAL_DICTIONARY_MAX_TERMS = 100;
 const PERSONAL_DICTIONARY_MAX_TERM_LENGTH = 80;
 const PERSONAL_DICTIONARY_SPLIT_RE = /[\r\n,]+/;
 const CONTROL_CHARS_RE = /\p{C}/gu;
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes >= 1_000_000_000) {
+    return `${(bytes / 1_000_000_000).toFixed(2)} GB`;
+  }
+  if (bytes >= 1_000_000) {
+    return `${Math.round(bytes / 1_000_000)} MB`;
+  }
+  if (bytes >= 1_000) {
+    return `${Math.round(bytes / 1_000)} KB`;
+  }
+  return `${Math.round(bytes)} B`;
+}
 
 function parsePersonalDictionary(raw: string | null | undefined): string[] {
   if (!raw) return [];
@@ -102,6 +119,15 @@ function SettingsModalContent({
   const [isMutatingEarlybird, setIsMutatingEarlybird] = useState(false);
   const [earlybirdStatusOverride, setEarlybirdStatusOverride] =
     useState<EarlybirdModelStatus | null>(null);
+  const [ggufStatusOverride, setGgufStatusOverride] =
+    useState<LocalGGUFStatus | null>(null);
+  const [ggufCustomSource, setGgufCustomSource] = useState("");
+  const [ggufBusy, setGgufBusy] = useState(false);
+  const [ggufError, setGgufError] = useState<string | null>(null);
+  const [ggufShowCustom, setGgufShowCustom] = useState(false);
+  const prevGgufDownloadStateRef = useRef<LocalGGUFStatus["download_state"] | null>(
+    null,
+  );
   const [dictInput, setDictInput] = useState("");
   const [dictShowTextEditor, setDictShowTextEditor] = useState(false);
   const [dictTextDraft, setDictTextDraft] = useState<string | null>(null);
@@ -171,6 +197,35 @@ function SettingsModalContent({
       cancelled = true;
     };
   }, [settings?.polish_prompt_summary]);
+
+  useEffect(() => {
+    if (!isIos) return;
+    return api.onLocalGgufProgress((status) => {
+      const prevState = prevGgufDownloadStateRef.current;
+      prevGgufDownloadStateRef.current = status.download_state;
+      setGgufStatusOverride(status);
+      if (status.error) {
+        setGgufError(status.error);
+      } else if (
+        status.download_state === "resolving" ||
+        status.download_state === "downloading" ||
+        status.download_state === "verifying" ||
+        status.download_state === "ready"
+      ) {
+        setGgufError(null);
+      }
+      if (
+        (prevState === "resolving" ||
+          prevState === "downloading" ||
+          prevState === "verifying") &&
+        status.download_state === "ready"
+      ) {
+        void onUpdateSettings({}).catch(() => {
+          // Keep live status override visible if refresh fails.
+        });
+      }
+    });
+  }, [isIos, onUpdateSettings]);
 
   const fetchGoogleModels = useCallback(async () => {
     setIsRefreshingGoogleModels(true);
@@ -565,6 +620,114 @@ function SettingsModalContent({
     }
   };
 
+  const handleThinkingToggle = (enabled: boolean) => {
+    if (!settings || (settings.local_llm_thinking_enabled ?? false) === enabled) {
+      return;
+    }
+    void applyUpdate({ local_llm_thinking_enabled: enabled });
+  };
+
+  const handleGgufDownload = async (params: {
+    source?: string;
+    resume?: boolean;
+  }) => {
+    if (ggufBusy) return;
+    setGgufBusy(true);
+    setGgufError(null);
+    setSaveMessage(null);
+    try {
+      const status = await api.downloadLocalLlmModel(params);
+      prevGgufDownloadStateRef.current = status.download_state;
+      setGgufStatusOverride(status);
+      if (status.error) {
+        setGgufError(status.error);
+      }
+      if (status.download_state === "ready" || status.installed) {
+        try {
+          await onUpdateSettings({});
+        } catch {
+          // Keep status override visible if refresh fails.
+        }
+      }
+      if (status.download_state === "ready") {
+        setSaveMessage("Local GGUF model ready.");
+      }
+    } catch (err) {
+      setGgufError(
+        err instanceof Error ? err.message : "Failed to download GGUF model.",
+      );
+    } finally {
+      setGgufBusy(false);
+    }
+  };
+
+  const handleGgufCancel = async () => {
+    setGgufError(null);
+    try {
+      const status = await api.cancelLocalLlmDownload();
+      prevGgufDownloadStateRef.current = status.download_state;
+      setGgufStatusOverride(status);
+      setSaveMessage("Download cancelled.");
+    } catch (err) {
+      setGgufError(
+        err instanceof Error ? err.message : "Failed to cancel download.",
+      );
+    }
+  };
+
+  const handleGgufImport = async () => {
+    if (ggufBusy) return;
+    setGgufBusy(true);
+    setGgufError(null);
+    setSaveMessage(null);
+    try {
+      const status = await api.importLocalLlmModel();
+      prevGgufDownloadStateRef.current = status.download_state;
+      setGgufStatusOverride(status);
+      if (status.error) {
+        setGgufError(status.error);
+      }
+      try {
+        await onUpdateSettings({});
+      } catch {
+        // Keep status override visible if refresh fails.
+      }
+      if (status.installed) {
+        setSaveMessage("GGUF model imported.");
+      }
+    } catch (err) {
+      setGgufError(
+        err instanceof Error ? err.message : "Failed to import GGUF model.",
+      );
+    } finally {
+      setGgufBusy(false);
+    }
+  };
+
+  const handleGgufDelete = async (id: string) => {
+    if (ggufBusy || !id) return;
+    setGgufBusy(true);
+    setGgufError(null);
+    setSaveMessage(null);
+    try {
+      const status = await api.deleteLocalLlmModel(id);
+      prevGgufDownloadStateRef.current = status.download_state;
+      setGgufStatusOverride(status);
+      try {
+        await onUpdateSettings({});
+      } catch {
+        // Keep status override visible if refresh fails.
+      }
+      setSaveMessage("GGUF model removed.");
+    } catch (err) {
+      setGgufError(
+        err instanceof Error ? err.message : "Failed to delete GGUF model.",
+      );
+    } finally {
+      setGgufBusy(false);
+    }
+  };
+
   const handleDeviceChange = (rawValue: string) => {
     const nextDevice = rawValue === "" ? null : Number(rawValue);
     if (rawValue !== "" && !Number.isInteger(nextDevice)) return;
@@ -665,6 +828,62 @@ function SettingsModalContent({
     null;
   const effectiveEarlybirdStatus =
     earlybirdStatusOverride ?? settings?.earlybird_status ?? null;
+  const effectiveGgufStatus =
+    ggufStatusOverride ?? settings?.local_gguf_status ?? null;
+  const ggufModels = effectiveGgufStatus?.models ?? [];
+  const ggufPresetRef =
+    effectiveGgufStatus?.preset_ref || DEFAULT_GGUF_PRESET_REF;
+  const ggufPresetBytes =
+    effectiveGgufStatus?.preset_size_bytes &&
+    effectiveGgufStatus.preset_size_bytes > 0
+      ? effectiveGgufStatus.preset_size_bytes
+      : DEFAULT_GGUF_PRESET_BYTES;
+  const ggufDownloadState = effectiveGgufStatus?.download_state ?? "idle";
+  const isGgufDownloading =
+    ggufDownloadState === "resolving" ||
+    ggufDownloadState === "downloading" ||
+    ggufDownloadState === "verifying";
+  const ggufBytesWritten = effectiveGgufStatus?.bytes_written ?? 0;
+  const ggufTotalBytes = effectiveGgufStatus?.total_bytes ?? 0;
+  const ggufRawProgress = effectiveGgufStatus?.download_progress ?? 0;
+  const ggufPct =
+    ggufTotalBytes > 0
+      ? Math.min(100, Math.max(0, Math.round((ggufBytesWritten / ggufTotalBytes) * 100)))
+      : Math.min(
+          100,
+          Math.max(
+            0,
+            Math.round(ggufRawProgress <= 1 ? ggufRawProgress * 100 : ggufRawProgress),
+          ),
+        );
+  const ggufPresetInstalled = ggufModels.some(
+    (m) => m.source === ggufPresetRef || m.id === ggufPresetRef,
+  );
+  const activeGgufModelId =
+    settings?.local_llm_model &&
+    ggufModels.some((m) => m.id === settings.local_llm_model)
+      ? settings.local_llm_model
+      : (effectiveGgufStatus?.active_model_id ?? ggufModels[0]?.id ?? "");
+  const ggufStatusLabel =
+    ggufDownloadState === "resolving"
+      ? "Resolving..."
+      : ggufDownloadState === "downloading"
+        ? `Downloading ${ggufPct}%`
+        : ggufDownloadState === "verifying"
+          ? "Verifying"
+          : ggufDownloadState === "error"
+            ? "Error"
+            : ggufDownloadState === "cancelled"
+              ? "Cancelled"
+              : effectiveGgufStatus?.installed
+                ? "Ready"
+                : "Not Installed";
+  const ggufStatusIsReady =
+    !isGgufDownloading &&
+    ggufDownloadState !== "error" &&
+    ggufDownloadState !== "cancelled" &&
+    Boolean(effectiveGgufStatus?.installed);
+  const localLlmThinkingEnabled = settings?.local_llm_thinking_enabled ?? false;
   const foundationStatus = settings?.apple_foundation_status ?? null;
   const autoChunkSeconds = settings?.auto_chunk_seconds ?? 0;
   const rollingBufferEnabled = settings?.rolling_buffer_enabled ?? false;
@@ -1105,6 +1324,7 @@ function SettingsModalContent({
                   <option value="apple_foundation">
                     Apple Intelligence (FoundationModels)
                   </option>
+                  <option value="local_llm">Local GGUF Model (On-Device)</option>
                   <option value="stub">Deterministic Stub</option>
                 </>
               ) : (
@@ -1148,6 +1368,293 @@ function SettingsModalContent({
                 {foundationStatus?.reason ||
                   "Uses on-device Apple FoundationModels when supported on this device."}
               </span>
+            </div>
+          )}
+
+          {isIos && currentRefinementProvider === "local_llm" && (
+            <div className="settings-subcard">
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span className="field-label">On-Device GGUF Model</span>
+                <span
+                  className={
+                    ggufStatusIsReady ? "pill pill-accent" : "pill pill-warn"
+                  }
+                >
+                  {ggufStatusLabel}
+                </span>
+              </div>
+
+              <span className="field-help">
+                {effectiveGgufStatus?.message ||
+                  "Runs a quantized GGUF model locally on device via llama.cpp."}
+              </span>
+
+              {effectiveGgufStatus && !effectiveGgufStatus.available && (
+                <span
+                  className="field-help"
+                  style={{ color: "var(--warn-ink)" }}
+                >
+                  Local GGUF runtime is unavailable on this build or device.
+                </span>
+              )}
+
+              {(ggufError || effectiveGgufStatus?.error) && (
+                <span
+                  className="field-help"
+                  style={{ color: "var(--warn-ink)" }}
+                  role="alert"
+                >
+                  {ggufError ?? effectiveGgufStatus?.error}
+                </span>
+              )}
+
+              {ggufModels.length > 0 && (
+                <div className="field-row">
+                  <label htmlFor="settings-gguf-model" className="field-label">
+                    Installed Model
+                  </label>
+                  <div
+                    className="row-inline"
+                    style={{ gap: 6, flexWrap: "wrap" }}
+                  >
+                    <select
+                      id="settings-gguf-model"
+                      className="select-input"
+                      style={{ flex: "1 1 180px", minWidth: 0 }}
+                      value={activeGgufModelId}
+                      disabled={!settings || isSaving || ggufBusy}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        if (next && settings?.local_llm_model !== next) {
+                          void applyUpdate({ local_llm_model: next });
+                        }
+                      }}
+                    >
+                      {ggufModels.map((model) => (
+                        <option key={model.id} value={model.id}>
+                          {model.display_name} ({formatBytes(model.size_bytes)})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={
+                        !settings ||
+                        ggufBusy ||
+                        isGgufDownloading ||
+                        !activeGgufModelId
+                      }
+                      onClick={() => {
+                        void handleGgufDelete(activeGgufModelId);
+                      }}
+                    >
+                      Delete Model
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {isGgufDownloading && (
+                <div className="field-row" style={{ gap: 6 }}>
+                  <div
+                    className="gguf-progress-track"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={ggufPct}
+                  >
+                    <div
+                      className="gguf-progress-fill"
+                      style={{ width: `${ggufPct}%` }}
+                    />
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span
+                      className="field-help"
+                      style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}
+                    >
+                      {ggufTotalBytes > 0
+                        ? `${formatBytes(ggufBytesWritten)} / ${formatBytes(ggufTotalBytes)} (${ggufPct}%)`
+                        : `${formatBytes(ggufBytesWritten)} (${ggufPct}%)`}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        void handleGgufCancel();
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {!isGgufDownloading && (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {effectiveGgufStatus?.has_resume_data ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={!settings || ggufBusy}
+                        onClick={() => {
+                          void handleGgufDownload({ resume: true });
+                        }}
+                      >
+                        Resume Download ({formatBytes(ggufBytesWritten)})
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={!settings || ggufBusy}
+                        onClick={() => {
+                          void handleGgufDownload({
+                            source: ggufPresetRef,
+                            resume: false,
+                          });
+                        }}
+                      >
+                        Start Fresh
+                      </button>
+                    </>
+                  ) : (
+                    !ggufPresetInstalled && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={!settings || ggufBusy}
+                        onClick={() => {
+                          void handleGgufDownload({ source: ggufPresetRef });
+                        }}
+                      >
+                        Download Spark-X2.5 Heretic 4B (
+                        {formatBytes(ggufPresetBytes)})
+                      </button>
+                    )
+                  )}
+
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!settings || ggufBusy}
+                    onClick={() => setGgufShowCustom((prev) => !prev)}
+                  >
+                    Custom Ollama tag or URL
+                  </button>
+                </div>
+              )}
+
+              {ggufShowCustom && !isGgufDownloading && (
+                <div className="field-row" style={{ gap: 6 }}>
+                  <label htmlFor="settings-gguf-source" className="field-label">
+                    Custom Ollama Tag or Direct GGUF URL
+                  </label>
+                  <div
+                    className="row-inline"
+                    style={{ gap: 6, flexWrap: "wrap" }}
+                  >
+                    <input
+                      id="settings-gguf-source"
+                      type="text"
+                      className="text-input"
+                      style={{ flex: "1 1 200px", minWidth: 0 }}
+                      value={ggufCustomSource}
+                      placeholder="maternion/spark-x2.5-heretic:4b or https://...gguf"
+                      disabled={!settings || ggufBusy}
+                      onChange={(e) => setGgufCustomSource(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={
+                        !settings || ggufBusy || !ggufCustomSource.trim()
+                      }
+                      onClick={() => {
+                        void handleGgufDownload({
+                          source: ggufCustomSource.trim(),
+                        });
+                      }}
+                    >
+                      Download
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                }}
+              >
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!settings || ggufBusy || isGgufDownloading}
+                    onClick={() => {
+                      void handleGgufImport();
+                    }}
+                  >
+                    Import .gguf from Files
+                  </button>
+                </div>
+                <span className="field-help">
+                  You can also copy .gguf files via USB File Sharing to{" "}
+                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>
+                    OpenPlaud/models/gguf
+                  </span>
+                  .
+                </span>
+              </div>
+
+              <div className="field-row">
+                <label
+                  htmlFor="settings-gguf-thinking"
+                  style={{
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: 8,
+                    cursor: !settings || isSaving ? "not-allowed" : "pointer",
+                    fontSize: 13,
+                    color: "var(--ink)",
+                  }}
+                >
+                  <input
+                    id="settings-gguf-thinking"
+                    type="checkbox"
+                    checked={localLlmThinkingEnabled}
+                    disabled={!settings || isSaving}
+                    style={{ marginTop: 3, accentColor: "var(--accent)" }}
+                    onChange={(e) => handleThinkingToggle(e.target.checked)}
+                  />
+                  <span>Thinking Mode (512-token budget)</span>
+                </label>
+                <span className="field-help">
+                  Direct Mode is faster and runs whole-note single-pass up to
+                  ~5,500 words; Thinking Mode runs a brief 512-token analysis
+                  before polishing.
+                </span>
+              </div>
             </div>
           )}
 
@@ -1303,6 +1810,38 @@ function SettingsModalContent({
                     Save URL
                   </button>
                 </div>
+              </div>
+
+              <div className="field-row">
+                <label
+                  htmlFor="settings-ollama-thinking"
+                  style={{
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: 8,
+                    cursor: !settings || isSaving ? "not-allowed" : "pointer",
+                    fontSize: 13,
+                    color: "var(--ink)",
+                  }}
+                >
+                  <input
+                    id="settings-ollama-thinking"
+                    type="checkbox"
+                    checked={localLlmThinkingEnabled}
+                    disabled={!settings || isSaving}
+                    style={{ marginTop: 3, accentColor: "var(--accent)" }}
+                    onChange={(e) => handleThinkingToggle(e.target.checked)}
+                  />
+                  <span>Thinking Mode (512-token budget)</span>
+                </label>
+                <span className="field-help">
+                  Compare thinking OFF (faster direct polish) vs ON (512-token
+                  analysis) with models like{" "}
+                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>
+                    maternion/spark-x2.5-heretic:4b
+                  </span>
+                  .
+                </span>
               </div>
             </div>
           )}

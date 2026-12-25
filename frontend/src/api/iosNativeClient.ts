@@ -17,6 +17,7 @@ import type {
   GoogleAuthStatus,
   GoogleModelsResponse,
   HealthData,
+  LocalGGUFStatus,
   OllamaModelsResponse,
   PauseResumeResult,
   RecordingDetail,
@@ -119,6 +120,13 @@ interface OpenPlaudNativeBridge {
   }): Promise<AppleSpeechStatus>;
   downloadEarlybirdModel(): Promise<EarlybirdModelStatus>;
   deleteEarlybirdModel(): Promise<EarlybirdModelStatus>;
+  downloadLocalLlmModel(params?: {
+    source?: string;
+    resume?: boolean;
+  }): Promise<LocalGGUFStatus>;
+  cancelLocalLlmDownload(): Promise<LocalGGUFStatus>;
+  importLocalLlmModel(): Promise<LocalGGUFStatus>;
+  deleteLocalLlmModel(params: { id: string }): Promise<LocalGGUFStatus>;
   sendExportEmail(
     params: { id: string } & EmailExportRequest,
   ): Promise<EmailExportResponse>;
@@ -244,6 +252,11 @@ export const iosNativeApi: typeof httpApi = {
     }
     if (Object.prototype.hasOwnProperty.call(updates, "local_llm_model")) {
       payload.local_llm_model = updates.local_llm_model;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(updates, "local_llm_thinking_enabled")
+    ) {
+      payload.local_llm_thinking_enabled = updates.local_llm_thinking_enabled;
     }
     if (Object.prototype.hasOwnProperty.call(updates, "smtp_host")) {
       payload.smtp_host = updates.smtp_host;
@@ -447,6 +460,57 @@ export const iosNativeApi: typeof httpApi = {
     return native.deleteEarlybirdModel();
   },
 
+  downloadLocalLlmModel(params?: {
+    source?: string;
+    resume?: boolean;
+  }): Promise<LocalGGUFStatus> {
+    return native.downloadLocalLlmModel(params ?? {});
+  },
+
+  cancelLocalLlmDownload(): Promise<LocalGGUFStatus> {
+    return native.cancelLocalLlmDownload();
+  },
+
+  importLocalLlmModel(): Promise<LocalGGUFStatus> {
+    return native.importLocalLlmModel();
+  },
+
+  deleteLocalLlmModel(id: string): Promise<LocalGGUFStatus> {
+    return native.deleteLocalLlmModel({ id });
+  },
+
+  onLocalGgufProgress(onEvent: (status: LocalGGUFStatus) => void): () => void {
+    let disposed = false;
+    let handle: PluginListenerHandle | null = null;
+
+    void native
+      .addListener("globalEvent", (payload) => {
+        if (disposed) return;
+        if (payload && payload.type === "local_gguf_progress" && payload.status) {
+          onEvent(payload.status);
+        }
+      })
+      .then((listener) => {
+        if (disposed) {
+          void listener.remove();
+        } else {
+          handle = listener;
+        }
+      })
+      .catch(() => {
+        // Ignore listener registration errors if plugin bridge is unavailable.
+      });
+
+    return () => {
+      disposed = true;
+      if (handle) {
+        const activeHandle = handle;
+        handle = null;
+        void activeHandle.remove();
+      }
+    };
+  },
+
   sendExportEmail(
     id: string,
     payload: EmailExportRequest,
@@ -544,7 +608,7 @@ export const iosNativeApi: typeof httpApi = {
   },
 
   connectGlobalEventsWs(
-    onEvent: (ev: GlobalWsEvent) => void,
+    onEvent: (ev: Extract<GlobalWsEvent, { type: "recording_updated" }>) => void,
     _onClose?: () => void,
   ): () => void {
     let disposed = false;

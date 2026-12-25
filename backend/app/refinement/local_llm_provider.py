@@ -20,6 +20,9 @@ from backend.app.refinement.prompts import (
 
 _FENCE_OPEN_RE = re.compile(r"^```(?:json)?\s*\n?", flags=re.IGNORECASE)
 _FENCE_CLOSE_RE = re.compile(r"\n?```\s*$")
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
+_THINK_OPEN_RE = re.compile(r"<think>", flags=re.IGNORECASE)
+_THINK_LEADING_CLOSE_RE = re.compile(r"^\s*</think>\s*", flags=re.IGNORECASE)
 _SIZE_TOKEN_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([KMGT]?B)$", flags=re.IGNORECASE)
 
 
@@ -162,6 +165,16 @@ def list_ollama_models(
     }
 
 
+def _strip_thinking_tags(content: str) -> str:
+    text = _THINK_BLOCK_RE.sub("", content)
+    open_match = _THINK_OPEN_RE.search(text)
+    if open_match is not None:
+        prefix = text[: open_match.start()].strip()
+        text = prefix if prefix else ""
+    text = _THINK_LEADING_CLOSE_RE.sub("", text)
+    return text.strip()
+
+
 def _strip_markdown_fences(content: str) -> str:
     text = content.strip()
     if text.startswith("```"):
@@ -181,10 +194,12 @@ class LocalLlmRefinementProvider(RefinementProvider):
         base_url: str = "http://127.0.0.1:11434",
         model: str | None = None,
         timeout_s: float = 180.0,
+        thinking_enabled: bool = False,
     ) -> None:
         self.base_url = base_url
         self.model = model
         self.timeout_s = float(timeout_s)
+        self.thinking_enabled = bool(thinking_enabled)
 
     def refine(
         self,
@@ -224,6 +239,9 @@ class LocalLlmRefinementProvider(RefinementProvider):
                 json={
                     "model": self.model,
                     "messages": messages,
+                    "temperature": 0.15,
+                    "top_p": 0.90,
+                    "think": self.thinking_enabled,
                     "response_format": {
                         "type": "json_schema",
                         "json_schema": {
@@ -241,6 +259,8 @@ class LocalLlmRefinementProvider(RefinementProvider):
                     json={
                         "model": self.model,
                         "messages": messages,
+                        "temperature": 0.15,
+                        "top_p": 0.90,
                         "response_format": {"type": "json_object"},
                     },
                     timeout=self.timeout_s,
@@ -267,7 +287,7 @@ class LocalLlmRefinementProvider(RefinementProvider):
         if not isinstance(raw_content, str):
             raise RuntimeError("Local LLM message content is not a string")
 
-        cleaned_content = _strip_markdown_fences(raw_content)
+        cleaned_content = _strip_markdown_fences(_strip_thinking_tags(raw_content))
         try:
             parsed = json.loads(cleaned_content)
         except json.JSONDecodeError as exc:

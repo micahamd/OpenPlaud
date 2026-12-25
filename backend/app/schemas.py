@@ -22,6 +22,7 @@ class SettingsUpdateRequest(BaseModel):
     hybrid_uncertainty_routing: bool | None = None
     local_llm_base_url: str | None = None
     local_llm_model: str | None = None
+    local_llm_thinking_enabled: bool | None = None
     smtp_host: str | None = None
     smtp_port: int | None = None
     smtp_username: str | None = None
@@ -97,6 +98,7 @@ class SettingsResponse(BaseModel):
     hybrid_uncertainty_routing: bool = True
     local_llm_base_url: str
     local_llm_model: str | None = None
+    local_llm_thinking_enabled: bool = False
     smtp_host: str | None = None
     smtp_port: int
     smtp_username: str | None = None

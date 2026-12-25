@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SQLite3
 import XCTest
@@ -1575,5 +1576,401 @@ final class OpenPlaudNativeTests: XCTestCase {
                 originalChunk: "um i'm sorry i can't help with that"
             )
         )
+    }
+
+    // MARK: - 17. Ollama Registry v2 Reference & Manifest Parsing
+
+    func testOllamaReferenceAndManifestParsing() throws {
+        let sparkRef = try LocalGGUFModelManager.parseOllamaReference("maternion/spark-x2.5-heretic:4b")
+        XCTAssertEqual(sparkRef.namespace, "maternion")
+        XCTAssertEqual(sparkRef.repo, "spark-x2.5-heretic")
+        XCTAssertEqual(sparkRef.tag, "4b")
+        XCTAssertEqual(
+            sparkRef.manifestURL.absoluteString,
+            "https://registry.ollama.ai/v2/maternion/spark-x2.5-heretic/manifests/4b"
+        )
+
+        let llamaRef = try LocalGGUFModelManager.parseOllamaReference("llama3.2:3b")
+        XCTAssertEqual(llamaRef.namespace, "library")
+        XCTAssertEqual(llamaRef.repo, "llama3.2")
+        XCTAssertEqual(llamaRef.tag, "3b")
+
+        let urlWithTag = try LocalGGUFModelManager.parseOllamaReference(
+            "https://ollama.com/maternion/spark-x2.5-heretic:4b"
+        )
+        XCTAssertEqual(urlWithTag, sparkRef)
+
+        let urlDefaultTag = try LocalGGUFModelManager.parseOllamaReference(
+            "https://ollama.com/maternion/spark-x2.5-heretic"
+        )
+        XCTAssertEqual(urlDefaultTag.namespace, "maternion")
+        XCTAssertEqual(urlDefaultTag.repo, "spark-x2.5-heretic")
+        XCTAssertEqual(urlDefaultTag.tag, "latest")
+
+        let invalidRefs = [
+            "",
+            "../etc/passwd",
+            "a/b/c:latest",
+            "foo:bar:baz",
+            "owner/repo:../x"
+        ]
+        for badRef in invalidRefs {
+            XCTAssertThrowsError(
+                try LocalGGUFModelManager.parseOllamaReference(badRef),
+                "Expected invalid reference to throw: \(badRef)"
+            )
+        }
+
+        let digestHex = "849d8922dc52791b099574836b1b78b2b7c316aca14ae5d7ee406ee4659ef46d"
+        let manifestJSON = """
+        {
+          "schemaVersion": 2,
+          "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+          "layers": [
+            {
+              "mediaType": "application/vnd.ollama.image.model",
+              "digest": "sha256:\(digestHex)",
+              "size": 2600224288,
+              "from": "spark-x2.5-4b-heretic-q4_K_M.gguf"
+            }
+          ]
+        }
+        """
+        let resolved = try LocalGGUFModelManager.parseOllamaManifest(
+            data: Data(manifestJSON.utf8),
+            ref: sparkRef
+        )
+        XCTAssertEqual(
+            resolved.downloadURL.absoluteString,
+            "https://registry.ollama.ai/v2/maternion/spark-x2.5-heretic/blobs/sha256:\(digestHex)"
+        )
+        XCTAssertEqual(resolved.expectedSizeBytes, 2_600_224_288)
+        XCTAssertEqual(resolved.expectedSha256, digestHex)
+        XCTAssertEqual(resolved.filename, "spark-x2.5-4b-heretic-q4_K_M.gguf")
+        XCTAssertEqual(resolved.displayName, LocalGGUFModelManager.presetDisplayName)
+
+        let manifestWithoutModel = """
+        {
+          "schemaVersion": 2,
+          "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+          "layers": [
+            {
+              "mediaType": "application/vnd.ollama.image.license",
+              "digest": "sha256:\(digestHex)",
+              "size": 1024
+            }
+          ]
+        }
+        """
+        XCTAssertThrowsError(
+            try LocalGGUFModelManager.parseOllamaManifest(
+                data: Data(manifestWithoutModel.utf8),
+                ref: sparkRef
+            )
+        )
+
+        let directHTTPS = try LocalGGUFModelManager.resolveDirectHTTPSURL(
+            "https://huggingface.co/example/model.gguf"
+        )
+        XCTAssertEqual(directHTTPS.downloadURL.absoluteString, "https://huggingface.co/example/model.gguf")
+        XCTAssertEqual(directHTTPS.filename, "model.gguf")
+        XCTAssertEqual(directHTTPS.source, "https")
+
+        XCTAssertThrowsError(
+            try LocalGGUFModelManager.resolveDirectHTTPSURL("http://example.com/model.gguf")
+        )
+    }
+
+    // MARK: - 18. GGUF Chat Templates, Thinking Cleaner & Dynamic Context
+
+    func testGGUFChatTemplateFormattingThinkingCleanerAndDynamicContext() {
+        XCTAssertEqual(
+            GGUFChatTemplateFormatter.detectFamily(template: "{{ messages }}<|Bot|>", modelName: "custom"),
+            .spark2_5
+        )
+        XCTAssertEqual(
+            GGUFChatTemplateFormatter.detectFamily(template: nil, modelName: "maternion/spark-x2.5-heretic:4b"),
+            .spark2_5
+        )
+        XCTAssertEqual(
+            GGUFChatTemplateFormatter.detectFamily(template: "<|im_start|>user\n<think>", modelName: "qwen"),
+            .chatMLThinking
+        )
+        XCTAssertEqual(
+            GGUFChatTemplateFormatter.detectFamily(template: "<s>[INST] {{ content }} [/INST]", modelName: "mistral"),
+            .genericTemplate
+        )
+        XCTAssertEqual(
+            GGUFChatTemplateFormatter.detectFamily(template: nil, modelName: "generic-model"),
+            .chatMLFallback
+        )
+        XCTAssertEqual(
+            GGUFChatTemplateFormatter.detectFamily(template: "   ", modelName: "generic-model"),
+            .chatMLFallback
+        )
+
+        let sparkNoThink = GGUFChatTemplateFormatter.formatPrompt(
+            family: .spark2_5,
+            systemPrompt: "Polish text.",
+            userPrompt: "hello world",
+            thinkingEnabled: false
+        )
+        XCTAssertTrue(sparkNoThink.contains("<|System|>"))
+        XCTAssertTrue(sparkNoThink.contains("<|User|>"))
+        XCTAssertTrue(sparkNoThink.contains("<|Bot|></think>"))
+        XCTAssertFalse(sparkNoThink.hasSuffix("<think>"))
+
+        let sparkThink = GGUFChatTemplateFormatter.formatPrompt(
+            family: .spark2_5,
+            systemPrompt: "Polish text.",
+            userPrompt: "hello world",
+            thinkingEnabled: true
+        )
+        XCTAssertTrue(sparkThink.hasSuffix("<|Bot|><think>"))
+
+        let chatMLNoThink = GGUFChatTemplateFormatter.formatPrompt(
+            family: .chatMLThinking,
+            systemPrompt: "Polish text.",
+            userPrompt: "hello world",
+            thinkingEnabled: false
+        )
+        XCTAssertTrue(chatMLNoThink.hasSuffix("<think>\n\n</think>\n"))
+
+        let chatMLThink = GGUFChatTemplateFormatter.formatPrompt(
+            family: .chatMLThinking,
+            systemPrompt: "Polish text.",
+            userPrompt: "hello world",
+            thinkingEnabled: true
+        )
+        XCTAssertTrue(chatMLThink.hasSuffix("<think>\n"))
+
+        // Thinking tag stripping
+        XCTAssertEqual(
+            GGUFResponseCleaner.stripThinkingTags("<think>quick plan</think>Clean sentence."),
+            "Clean sentence."
+        )
+        XCTAssertEqual(
+            GGUFResponseCleaner.stripThinkingTags("<think>\nline one\nline two\n</think>\nClean sentence."),
+            "Clean sentence."
+        )
+        XCTAssertEqual(
+            GGUFResponseCleaner.stripThinkingTags("<THINK>upper plan</THINK>Clean sentence."),
+            "Clean sentence."
+        )
+        XCTAssertEqual(
+            GGUFResponseCleaner.stripThinkingTags("</think>\n\nClean sentence."),
+            "Clean sentence."
+        )
+        XCTAssertEqual(
+            GGUFResponseCleaner.stripThinkingTags("Valid prefix.<think>unclosed reasoning tail"),
+            "Valid prefix."
+        )
+        XCTAssertEqual(
+            GGUFResponseCleaner.stripThinkingTags("<think>starts unclosed with no answer"),
+            ""
+        )
+
+        // Combined cleaner: think tags + markdown fence + preamble
+        let noisyOutput = "<think>Check punctuation and casing.</think>\n```text\nHere is the polished transcript:\nWe are testing OpenPlaud.\n```"
+        XCTAssertEqual(
+            GGUFResponseCleaner.cleanOutput(noisyOutput, originalChunk: "we are testing openplaud"),
+            "We are testing OpenPlaud."
+        )
+
+        // Dynamic context sizing
+        let tinyCtx = LocalGGUFRefinementProvider.computeDynamicContextTokens(
+            estimatedInputTokens: 100,
+            thinkingEnabled: false,
+            modelMaxCtx: 1_048_576
+        )
+        XCTAssertEqual(tinyCtx, 2048)
+
+        let mediumCtx = LocalGGUFRefinementProvider.computeDynamicContextTokens(
+            estimatedInputTokens: 2000,
+            thinkingEnabled: false,
+            modelMaxCtx: 1_048_576
+        )
+        XCTAssertEqual(mediumCtx % 512, 0)
+        XCTAssertGreaterThan(mediumCtx, 4096)
+        XCTAssertLessThanOrEqual(mediumCtx, 16384)
+
+        let mediumThinkingCtx = LocalGGUFRefinementProvider.computeDynamicContextTokens(
+            estimatedInputTokens: 2000,
+            thinkingEnabled: true,
+            modelMaxCtx: 1_048_576
+        )
+        XCTAssertGreaterThan(mediumThinkingCtx, mediumCtx)
+
+        let hugeCtx = LocalGGUFRefinementProvider.computeDynamicContextTokens(
+            estimatedInputTokens: 12000,
+            thinkingEnabled: true,
+            modelMaxCtx: 1_048_576
+        )
+        XCTAssertEqual(hugeCtx, 16384)
+
+        let cappedCtx = LocalGGUFRefinementProvider.computeDynamicContextTokens(
+            estimatedInputTokens: 2000,
+            thinkingEnabled: true,
+            modelMaxCtx: 4096
+        )
+        XCTAssertEqual(cappedCtx, 4096)
+
+        // Sentence chunking with LocalGGUFRefinementProvider.maxWordsPerChunk (5000)
+        let sentence = "One two three four five six seven eight nine ten."
+        let note2500 = Array(repeating: sentence, count: 250).joined(separator: " ")
+        let chunks2500 = AppleFoundationRefinementProvider.splitIntoSentenceChunks(
+            note2500,
+            maxWordsPerChunk: LocalGGUFRefinementProvider.maxWordsPerChunk
+        )
+        XCTAssertEqual(chunks2500.count, 1)
+
+        let note6500 = Array(repeating: sentence, count: 650).joined(separator: " ")
+        let chunks6500 = AppleFoundationRefinementProvider.splitIntoSentenceChunks(
+            note6500,
+            maxWordsPerChunk: LocalGGUFRefinementProvider.maxWordsPerChunk
+        )
+        XCTAssertEqual(chunks6500.count, 2)
+        let originalWords = note6500.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let chunkedWords = chunks6500
+            .flatMap { $0.split(whereSeparator: { $0.isWhitespace }).map(String.init) }
+        XCTAssertEqual(chunkedWords.count, 6500)
+        XCTAssertEqual(chunkedWords, originalWords)
+    }
+
+    // MARK: - 19. Local GGUF Model Manager Scan, SHA-256 & Delete
+
+    func testLocalGGUFModelManagerScanSha256AndDelete() throws {
+        let managerBase = tempDir.appendingPathComponent("gguf_manager_test", isDirectory: true)
+        let manager = LocalGGUFModelManager(baseURL: managerBase)
+
+        // Streaming SHA-256 over a > 1.1 MB synthetic payload (crosses 1 MB chunk boundary)
+        var payload = Data(count: 1_200_000)
+        payload.withUnsafeMutableBytes { rawBuf in
+            guard let ptr = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            for i in 0..<1_200_000 {
+                ptr[i] = UInt8((i * 31 + 17) & 0xFF)
+            }
+        }
+        let shaURL = tempDir.appendingPathComponent("large_sample.bin")
+        try payload.write(to: shaURL)
+        let expectedSha = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        let actualSha = try LocalGGUFModelManager.streamingSha256Hex(of: shaURL)
+        XCTAssertEqual(actualSha, expectedSha)
+
+        // Auto-discovery of a fake .gguf file written directly into modelsDir
+        let ggufMagic: [UInt8] = [0x47, 0x47, 0x55, 0x46, 0x03, 0x00, 0x00, 0x00]
+        let droppedURL = manager.modelsDir.appendingPathComponent("dropped_model.gguf")
+        try Data(ggufMagic).write(to: droppedURL)
+
+        let scanned = manager.listModels()
+        XCTAssertEqual(scanned.count, 1)
+        XCTAssertEqual(scanned[0].id, "dropped_model.gguf")
+        XCTAssertEqual(scanned[0].source, "local_file")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manager.manifestURL.path))
+
+        // Importing a valid .gguf file copies it into modelsDir with source == "files_import"
+        let validSourceURL = tempDir.appendingPathComponent("imported_model.gguf")
+        try Data(ggufMagic + [0x01, 0x02, 0x03, 0x04]).write(to: validSourceURL)
+        let imported = try manager.importLocalFile(from: validSourceURL)
+        XCTAssertEqual(imported.id, "imported_model.gguf")
+        XCTAssertEqual(imported.source, "files_import")
+        let importedDestURL = manager.modelsDir.appendingPathComponent(imported.filename)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: importedDestURL.path))
+
+        // Reject file without GGUF magic header
+        let invalidSourceURL = tempDir.appendingPathComponent("not_a_model.gguf")
+        try Data("NOT_A_GGUF_HEADER".utf8).write(to: invalidSourceURL)
+        XCTAssertThrowsError(try manager.importLocalFile(from: invalidSourceURL))
+
+        // Delete imported model -> file removed and active id switches to remaining model
+        let afterFirstDelete = try manager.deleteModel(id: imported.id, currentActiveModelId: imported.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: importedDestURL.path))
+        XCTAssertEqual(afterFirstDelete.activeModelId, "dropped_model.gguf")
+
+        // Delete remaining model -> file removed and active id cleared
+        let afterSecondDelete = try manager.deleteModel(
+            id: "dropped_model.gguf",
+            currentActiveModelId: afterFirstDelete.activeModelId
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: droppedURL.path))
+        XCTAssertNil(afterSecondDelete.activeModelId)
+        XCTAssertFalse(afterSecondDelete.installed)
+        XCTAssertTrue(afterSecondDelete.models.isEmpty)
+    }
+
+    // MARK: - 20. Local GGUF End-to-End Refinement & Live Rollover Reset
+
+    func testLocalGGUFRefinementEndToEndAndLiveRolloverReset() async throws {
+        let unique = UUID().uuidString.lowercased()
+        let isolatedTempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("OpenPlaudGGUFTest-\(unique)", isDirectory: true)
+        try FileManager.default.createDirectory(at: isolatedTempDir, withIntermediateDirectories: true)
+        let isolatedSuite = "com.micahamd.openplaud.tests.gguf.\(unique)"
+        let isolatedDefaults = try XCTUnwrap(UserDefaults(suiteName: isolatedSuite))
+        defer {
+            isolatedDefaults.removePersistentDomain(forName: isolatedSuite)
+            try? FileManager.default.removeItem(at: isolatedTempDir)
+        }
+
+        let core = try OpenPlaudCoreService(
+            baseURL: isolatedTempDir,
+            userDefaults: isolatedDefaults,
+            keychain: keychain
+        )
+
+        _ = try await core.updateSettings([
+            "personal_dictionary": "OpenPlaud\nSpark-X2.5",
+            "default_refinement_provider": "local_llm",
+            "local_llm_model": "maternion/spark-x2.5-heretic:4b",
+            "local_llm_thinking_enabled": false
+        ])
+
+        let settings = await core.getSettings()
+        XCTAssertEqual(settings["local_llm_thinking_enabled"] as? Bool, false)
+        XCTAssertEqual(settings["local_llm_model"] as? String, "maternion/spark-x2.5-heretic:4b")
+        XCTAssertNotNil(settings["local_gguf_status"] as? [String: Any])
+
+        let seeded = try seedReadyRecording(
+            core: core,
+            title: "GGUF E2E",
+            text: "[Intro] uh we are testing openplaud and spark x2.5 today."
+        )
+        let recId = seeded.id
+
+        var capturedPrompt = ""
+        var capturedThinking = true
+        core.localGGUFChunkRunnerOverride = { prompt, _, thinkingEnabled in
+            capturedPrompt = prompt
+            capturedThinking = thinkingEnabled
+            return "<think>Internal reasoning about punctuation.</think>\n[Intro] We are testing OpenPlaud and Spark-X2.5 today."
+        }
+
+        let refined = try await core.refine(id: recId, provider: "local_llm")
+        XCTAssertTrue(capturedPrompt.contains("OpenPlaud"))
+        XCTAssertTrue(capturedPrompt.contains("Spark-X2.5"))
+        XCTAssertTrue(capturedPrompt.contains("[Title]"))
+        XCTAssertTrue(capturedPrompt.hasSuffix("<|Bot|></think>"))
+        XCTAssertFalse(capturedThinking)
+
+        let activeRev = try XCTUnwrap(refined.activeRevision)
+        XCTAssertEqual(activeRev.provider, "local_llm")
+        XCTAssertEqual(activeRev.modelName, "maternion/spark-x2.5-heretic:4b")
+        XCTAssertEqual(refined.activeText, "[Intro] We are testing OpenPlaud and Spark-X2.5 today.")
+        XCTAssertFalse(refined.activeText.contains("<think>"))
+        XCTAssertGreaterThanOrEqual(activeRev.retentionScore, 0.85)
+
+        // Verify thinking_enabled = true routes <think> suffix
+        _ = try await core.updateSettings(["local_llm_thinking_enabled": true])
+        capturedPrompt = ""
+        capturedThinking = false
+        _ = try await core.refine(id: recId, provider: "local_llm")
+        XCTAssertTrue(capturedPrompt.hasSuffix("<|Bot|><think>"))
+        XCTAssertTrue(capturedThinking)
+
+        // Verify LiveSpeechSession.resetCommittedLines() compiles and executes safely
+        if #available(iOS 26.0, *) {
+            let liveSession = LiveSpeechSession(mode: .speechTranscriber, customTerms: []) { _ in }
+            liveSession.resetCommittedLines()
+        }
     }
 }

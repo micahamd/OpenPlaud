@@ -783,6 +783,13 @@ final class LiveSpeechSession {
         cont.yield(AnalyzerInput(buffer: bufferToYield))
     }
 
+    func resetCommittedLines() {
+        withLock {
+            self.committedLines.removeAll(keepingCapacity: false)
+            self.utteranceIndex = 0
+        }
+    }
+
     func stop() async {
         guard let (cont, activeAnalyzer, hadInput, activeAnalyzerTask, activeConsumerTask) = withLock({
             () -> (

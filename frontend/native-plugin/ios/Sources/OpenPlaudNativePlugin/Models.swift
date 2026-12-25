@@ -468,6 +468,64 @@ struct EarlybirdModelStatus: Equatable {
     }
 }
 
+struct LocalGGUFModelInfo: Equatable, Codable {
+    var id: String
+    var displayName: String
+    var filename: String
+    var source: String
+    var sizeBytes: Int64
+    var sha256: String?
+    var addedAt: String
+
+    func toDictionary() -> [String: Any] {
+        [
+            "id": id,
+            "display_name": displayName,
+            "filename": filename,
+            "source": source,
+            "size_bytes": sizeBytes,
+            "sha256": sha256 ?? NSNull(),
+            "added_at": addedAt
+        ]
+    }
+}
+
+struct LocalGGUFStatus: Equatable {
+    var available: Bool
+    var installed: Bool
+    var activeModelId: String?
+    var models: [LocalGGUFModelInfo]
+    var presetRef: String
+    var presetSizeBytes: Int64
+    var downloadState: String
+    var downloadTarget: String?
+    var downloadProgress: Double
+    var bytesWritten: Int64
+    var totalBytes: Int64
+    var hasResumeData: Bool
+    var message: String
+    var error: String?
+
+    func toDictionary() -> [String: Any] {
+        [
+            "available": available,
+            "installed": installed,
+            "active_model_id": activeModelId ?? NSNull(),
+            "models": models.map { $0.toDictionary() },
+            "preset_ref": presetRef,
+            "preset_size_bytes": presetSizeBytes,
+            "download_state": downloadState,
+            "download_target": downloadTarget ?? NSNull(),
+            "download_progress": downloadProgress,
+            "bytes_written": bytesWritten,
+            "total_bytes": totalBytes,
+            "has_resume_data": hasResumeData,
+            "message": message,
+            "error": error ?? NSNull()
+        ]
+    }
+}
+
 struct AppleFoundationStatus: Equatable {
     var available: Bool
     var reason: String
